@@ -130,7 +130,18 @@ fun PosCounterPane(
             active.filter { it.code == defaultCurrencyCode }.ifEmpty { active.take(1) }
         }
     }
-    val activeMassUnits = remember(massUnits) { massUnits.filter { it.isActive } }
+    val activeMassUnits = remember(massUnits) {
+        massUnits.filter { it.isActive && !it.code.equals("PIECE", ignoreCase = true) }
+    }
+    val pieceUnit = remember(massUnits) {
+        massUnits.firstOrNull { it.code.equals("PIECE", ignoreCase = true) }
+            ?: MassUnitEntity("PIECE", "Piece (PCS)", 1000.0, false, true, 0L)
+    }
+    val defaultWeightUnit = remember(activeMassUnits) {
+        activeMassUnits.firstOrNull { it.isDefaultPos }
+            ?: activeMassUnits.firstOrNull()
+            ?: MassUnitEntity("KGS", "Kilograms (KGS)", 1000.0, true, true, 0L)
+    }
 
     val paymentOptions = remember(activeCurrencies) {
         val list = if (activeCurrencies.isNotEmpty()) activeCurrencies else listOf(
@@ -152,8 +163,8 @@ fun PosCounterPane(
     }
     val selectedCurrency = selectedPayment.currency
 
-    var selectedMassUnit by remember(activeMassUnits) {
-        mutableStateOf(activeMassUnits.firstOrNull { it.isDefaultPos } ?: activeMassUnits.firstOrNull() ?: MassUnitEntity("KGS", "Kilograms (KGS)", 1000.0, true, true, 0L))
+    var selectedMassUnit by remember(defaultWeightUnit) {
+        mutableStateOf(defaultWeightUnit)
     }
 
     // Ensure selected objects stay fresh when rates/units update in Settings
@@ -161,9 +172,6 @@ fun PosCounterPane(
         paymentOptions.firstOrNull {
             it.currency.code == selectedPayment.currency.code && it.methodCode == selectedPayment.methodCode
         }?.let { selectedPayment = it }
-    }
-    LaunchedEffect(activeMassUnits) {
-        activeMassUnits.firstOrNull { it.code == selectedMassUnit.code }?.let { selectedMassUnit = it }
     }
 
     var searchQuery by remember { mutableStateOf("") }
@@ -188,11 +196,16 @@ fun PosCounterPane(
         }
     }
 
+    val selectedIsPiece = selectedProduct?.baseUom.equals("PIECE", ignoreCase = true)
+    val availableUnitsForSelected = remember(selectedIsPiece, activeMassUnits, pieceUnit) {
+        if (selectedIsPiece) listOf(pieceUnit) else activeMassUnits.ifEmpty { listOf(defaultWeightUnit) }
+    }
+
     var lastEditedSource by remember { mutableStateOf(PosEntrySource.MASS) }
     var massInput by remember { mutableStateOf("1.00") }
     val initialSellPriceStr = remember(products.firstOrNull()?.id, selectedCurrency.code, selectedMassUnit.code) {
         val prod = products.firstOrNull()
-        if (prod == null) "0.00" else {
+        if (prod == null || prod.sellPriceCents <= 0L) "0.00" else {
             val baseGrams = MassUnitConverter.toBaseGrams(1.0, selectedMassUnit.gramsPerUnit)
             val usdCents = UomConverter.computeLineTotalCents(baseGrams, prod.sellPriceCents)
             val dispCents = CurrencyConverter.toDisplayCents(usdCents, selectedCurrency.ratePerUsd)
@@ -200,6 +213,23 @@ fun PosCounterPane(
         }
     }
     var priceInput by remember { mutableStateOf(initialSellPriceStr) }
+
+    LaunchedEffect(selectedProduct?.id, selectedProduct?.baseUom, defaultWeightUnit.code, pieceUnit.code) {
+        val prod = selectedProduct
+        if (prod != null) {
+            if (prod.baseUom.equals("PIECE", ignoreCase = true)) {
+                selectedMassUnit = pieceUnit
+                lastEditedSource = PosEntrySource.MASS
+                massInput = "1"
+            } else {
+                if (selectedMassUnit.code.equals("PIECE", ignoreCase = true)) {
+                    selectedMassUnit = defaultWeightUnit
+                    lastEditedSource = PosEntrySource.MASS
+                    massInput = "1.00"
+                }
+            }
+        }
+    }
 
     var paymentMenuOpen by remember { mutableStateOf(false) }
     var massUnitMenuOpen by remember { mutableStateOf(false) }
@@ -274,14 +304,17 @@ fun PosCounterPane(
         MassUnitConverter.toBaseGrams(pendingQtyDouble, selectedMassUnit.gramsPerUnit)
     }
     val selectedOutOfStock = selectedProduct != null && selectedOnHandGrams <= 0L
+    val selectedUnpriced = selectedProduct != null && (selectedProduct?.sellPriceCents ?: 0L) <= 0L
     val selectionExceedsStock = selectedProduct != null && !selectedOutOfStock && pendingBaseGrams > selectedRemainingGrams
     val canAddSelectionToCart = selectedProduct != null &&
+        !selectedUnpriced &&
         pendingBaseGrams > 0L &&
         pendingPriceDouble > 0.0 &&
         pendingBaseGrams <= selectedRemainingGrams
 
     fun addCurrentSelectionToCart() {
         val prod = selectedProduct ?: return
+        if (prod.sellPriceCents <= 0L) return
         if (pendingQtyDouble <= 0.0 || pendingPriceDouble <= 0.0 || pendingBaseGrams <= 0L) return
         val onHand = stockMap[prod.id]?.qtyOnHandMilli ?: 0L
         val alreadyReserved = cartReservedGramsByProduct[prod.id] ?: 0L
@@ -325,7 +358,8 @@ fun PosCounterPane(
     val cartExceedsStock = cartReservedGramsByProduct.any { (productId, reservedGrams) ->
         reservedGrams > (stockMap[productId]?.qtyOnHandMilli ?: 0L)
     }
-    val canDirectCheckout = cart.isNotEmpty() && !cartExceedsStock &&
+    val cartHasUnpricedItem = cart.any { it.product.sellPriceCents <= 0L }
+    val canDirectCheckout = cart.isNotEmpty() && !cartExceedsStock && !cartHasUnpricedItem &&
         (selectedPayment.methodCode != "CASH" || cashTenderedCents >= totalDisplayCents)
 
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -443,12 +477,12 @@ fun PosCounterPane(
                                 ) {
                                     Column {
                                         Text(
-                                            "MASS UNIT",
+                                            if (selectedIsPiece) "SELL UNIT" else "MASS UNIT",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = FreshStockColors.NavyMuted
                                         )
                                         Text(
-                                            selectedMassUnit.code,
+                                            if (selectedMassUnit.code == "PIECE") "PCS" else selectedMassUnit.code,
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -456,15 +490,16 @@ fun PosCounterPane(
                                             softWrap = false
                                         )
                                     }
-                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Mass Unit", tint = Color.White)
+                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Unit", tint = Color.White)
                                 }
                             }
                             DropdownMenu(expanded = massUnitMenuOpen, onDismissRequest = { massUnitMenuOpen = false }) {
-                                activeMassUnits.forEach { unit ->
+                                availableUnitsForSelected.forEach { unit ->
                                     DropdownMenuItem(
                                         text = {
                                             Text(
-                                                "${unit.code} — ${unit.label} (${unit.gramsPerUnit}g)",
+                                                if (unit.code.equals("PIECE", true)) "PIECE - Sold per Piece (PCS)"
+                                                else "${unit.code} - ${unit.label} (${unit.gramsPerUnit}g)",
                                                 fontWeight = if (unit.code == selectedMassUnit.code) FontWeight.Bold else FontWeight.Normal
                                             )
                                         },
@@ -477,7 +512,7 @@ fun PosCounterPane(
                             }
                         }
 
-                        // 4. Mass Input Box (3.34)
+                        // 4. Mass / Quantity Input Box
                         OutlinedTextField(
                             value = massInput,
                             onValueChange = { raw ->
@@ -485,7 +520,13 @@ fun PosCounterPane(
                                 lastEditedSource = PosEntrySource.MASS
                                 recalculatePriceFromMass(raw, selectedProduct, selectedMassUnit, selectedCurrency)
                             },
-                            label = { Text("Mass (${selectedMassUnit.code})", maxLines = 1, softWrap = false) },
+                            label = {
+                                Text(
+                                    if (selectedIsPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             shape = ContinuousRoundedCornerShape(12.dp),
@@ -531,7 +572,11 @@ fun PosCounterPane(
                             Icon(Icons.Rounded.Add, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                if (selectedOutOfStock) "OUT OF STOCK" else "ADD TO CART",
+                                when {
+                                    selectedUnpriced -> "SET PRICE IN STOCK"
+                                    selectedOutOfStock -> "OUT OF STOCK"
+                                    else -> "ADD TO CART"
+                                },
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false
@@ -539,19 +584,20 @@ fun PosCounterPane(
                         }
                     }
 
-                    if (selectedOutOfStock || selectionExceedsStock) {
+                    if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) {
                         val remainingInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, selectedMassUnit.gramsPerUnit)
+                        val unitLabel = if (selectedIsPiece) "PCS" else selectedMassUnit.code
                         Surface(
                             color = FreshStockColors.ErrorSoft,
                             shape = ContinuousRoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (selectedOutOfStock) {
-                                    "${selectedProduct?.name} has 0.00 ${selectedMassUnit.code} on hand. Receive stock before selling so FIFO profit stays accurate."
-                                } else {
-                                    "Cannot add more ${selectedProduct?.name}: only %.2f %s remaining in stock after items already in cart."
-                                        .format(Locale.US, remainingInUnit, selectedMassUnit.code)
+                                text = when {
+                                    selectedUnpriced -> "${selectedProduct?.name} has a selling price of 0.00. Set its selling price in Stock before selling."
+                                    selectedOutOfStock -> "${selectedProduct?.name} has 0.00 $unitLabel on hand. Receive stock before selling so FIFO profit stays accurate."
+                                    else -> "Cannot add more ${selectedProduct?.name}: only %.2f %s remaining in stock after items already in cart."
+                                        .format(Locale.US, remainingInUnit, unitLabel)
                                 },
                                 color = FreshStockColors.ErrorRed,
                                 style = MaterialTheme.typography.labelMedium,
@@ -568,21 +614,22 @@ fun PosCounterPane(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         selectedProduct?.let { prod ->
+                            val isPieceProd = prod.baseUom.equals("PIECE", ignoreCase = true)
                             val dispUnitCents = CurrencyConverter.toDisplayCents(prod.sellPriceCents, selectedCurrency.ratePerUsd)
-                            val availInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, selectedMassUnit.gramsPerUnit)
+                            val unitForAvail = if (isPieceProd) pieceUnit else selectedMassUnit
+                            val availInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, unitForAvail.gramsPerUnit)
+                            val availCode = if (isPieceProd) "PCS" else unitForAvail.code
                             Surface(
-                                color = if (selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorSoft else FreshStockColors.GreenSoft,
+                                color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorSoft else FreshStockColors.GreenSoft,
                                 shape = ContinuousRoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "Selected: ${prod.name} (${selectedCurrency.code} %.2f / %s • %.2f %s avail)".format(
+                                    text = "Selected: ${prod.name} (${selectedCurrency.code} %.2f / ${prod.baseUom} • %.2f $availCode avail)".format(
                                         Locale.US,
                                         dispUnitCents / 100.0,
-                                        prod.baseUom,
-                                        availInUnit,
-                                        selectedMassUnit.code
+                                        availInUnit
                                     ),
-                                    color = if (selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorRed else FreshStockColors.GreenOnSoft,
+                                    color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorRed else FreshStockColors.GreenOnSoft,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -619,7 +666,11 @@ fun PosCounterPane(
                     val onHandGrams = stockMap[product.id]?.qtyOnHandMilli ?: 0L
                     val inCartGrams = cartReservedGramsByProduct[product.id] ?: 0L
                     val remainingGrams = (onHandGrams - inCartGrams).coerceAtLeast(0L)
-                    val remainingInSelectedUnit = MassUnitConverter.fromBaseGrams(remainingGrams, selectedMassUnit.gramsPerUnit)
+                    val isPieceProduct = product.baseUom.equals("PIECE", ignoreCase = true)
+                    val cardUnit = if (isPieceProduct) pieceUnit else if (selectedMassUnit.code.equals("PIECE", true)) defaultWeightUnit else selectedMassUnit
+                    val remainingInUnit = MassUnitConverter.fromBaseGrams(remainingGrams, cardUnit.gramsPerUnit)
+                    val cardUnitLabel = if (isPieceProduct) "PCS" else cardUnit.code
+                    val isUnpriced = product.sellPriceCents <= 0L
                     val isOutOfStock = onHandGrams <= 0L
                     val isDepletedByCart = !isOutOfStock && remainingGrams <= 0L
                     val isLowStock = !isOutOfStock && product.lowStockBaseQty > 0L && remainingGrams <= product.lowStockBaseQty
@@ -630,16 +681,16 @@ fun PosCounterPane(
                         shape = ContinuousRoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = when {
-                                isSelected && isOutOfStock -> Color(0xFFFEF2F2)
+                                isSelected && (isOutOfStock || isUnpriced) -> Color(0xFFFEF2F2)
                                 isSelected -> Color(0xFFF0FDF4)
-                                isOutOfStock -> FreshStockColors.SurfaceMuted
+                                isOutOfStock || isUnpriced -> FreshStockColors.SurfaceMuted
                                 else -> FreshStockColors.GlassSurface
                             }
                         ),
                         border = BorderStroke(
                             width = if (isSelected) 2.dp else 1.dp,
                             color = when {
-                                isSelected && isOutOfStock -> FreshStockColors.ErrorRed
+                                isSelected && (isOutOfStock || isUnpriced) -> FreshStockColors.ErrorRed
                                 isSelected -> FreshStockColors.GreenPrimary
                                 else -> FreshStockColors.BorderLight
                             }
@@ -649,10 +700,16 @@ fun PosCounterPane(
                             .clip(ContinuousRoundedCornerShape(16.dp))
                             .clickable {
                                 selectedProduct = product
-                                if (lastEditedSource == PosEntrySource.MASS) {
-                                    recalculatePriceFromMass(massInput, product, selectedMassUnit, selectedCurrency)
+                                val targetUnit = if (isPieceProduct) pieceUnit else if (selectedMassUnit.code.equals("PIECE", true)) defaultWeightUnit else selectedMassUnit
+                                selectedMassUnit = targetUnit
+                                if (isPieceProduct) {
+                                    lastEditedSource = PosEntrySource.MASS
+                                    massInput = "1"
+                                    recalculatePriceFromMass("1", product, targetUnit, selectedCurrency)
+                                } else if (lastEditedSource == PosEntrySource.MASS) {
+                                    recalculatePriceFromMass(massInput, product, targetUnit, selectedCurrency)
                                 } else {
-                                    recalculateMassFromPrice(priceInput, product, selectedMassUnit, selectedCurrency)
+                                    recalculateMassFromPrice(priceInput, product, targetUnit, selectedCurrency)
                                 }
                             }
                     ) {
@@ -663,7 +720,7 @@ fun PosCounterPane(
                             Text(
                                 text = product.name,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isOutOfStock) FreshStockColors.TextSecondary else FreshStockColors.NavyDark,
+                                color = if (isOutOfStock || isUnpriced) FreshStockColors.TextSecondary else FreshStockColors.NavyDark,
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -677,10 +734,18 @@ fun PosCounterPane(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "${selectedCurrency.code} %.2f / ${product.baseUom}".format(Locale.US, displayUnitCents / 100.0),
-                                color = if (isOutOfStock) FreshStockColors.TextSecondary else FreshStockColors.GreenPrimary,
+                                text = if (isUnpriced) {
+                                    "Unpriced (Set in Stock)"
+                                } else {
+                                    "${selectedCurrency.code} %.2f / ${product.baseUom}".format(Locale.US, displayUnitCents / 100.0)
+                                },
+                                color = when {
+                                    isUnpriced -> FreshStockColors.ErrorRed
+                                    isOutOfStock -> FreshStockColors.TextSecondary
+                                    else -> FreshStockColors.GreenPrimary
+                                },
                                 fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = if (isUnpriced) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -695,8 +760,8 @@ fun PosCounterPane(
                                 Text(
                                     text = when {
                                         isOutOfStock -> "Out of stock"
-                                        inCartGrams > 0L -> "Avail: %.2f %s".format(Locale.US, remainingInSelectedUnit, selectedMassUnit.code)
-                                        else -> "Stock: %.2f %s".format(Locale.US, remainingInSelectedUnit, selectedMassUnit.code)
+                                        inCartGrams > 0L -> "Avail: %.2f %s".format(Locale.US, remainingInUnit, cardUnitLabel)
+                                        else -> "Stock: %.2f %s".format(Locale.US, remainingInUnit, cardUnitLabel)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
@@ -727,9 +792,10 @@ fun PosCounterPane(
                 border = BorderStroke(1.dp, FreshStockColors.BorderLight),
                 modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Receipt Header
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -753,13 +819,17 @@ fun PosCounterPane(
                         }
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = FreshStockColors.BorderLight)
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
 
+                    // Scrollable Items ONLY
                     LazyColumn(
                         state = receiptListState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp)
+                        contentPadding = PaddingValues(vertical = 10.dp)
                     ) {
                         if (cart.isEmpty()) {
                             item(key = "empty-receipt") {
@@ -768,7 +838,7 @@ fun PosCounterPane(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        "Select a cut, type price or mass,\nand tap ADD TO CART",
+                                        "Select a cut, type price or qty,\nand tap ADD TO CART",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = FreshStockColors.TextSecondary
                                     )
@@ -777,6 +847,7 @@ fun PosCounterPane(
                         } else {
                             itemsIndexed(cart) { idx, item ->
                                 val dispLine = item.displayTotalCents(selectedCurrency.ratePerUsd)
+                                val isPieceLine = item.product.baseUom.equals("PIECE", ignoreCase = true)
                                 Surface(
                                     color = FreshStockColors.SurfaceMuted,
                                     shape = ContinuousRoundedCornerShape(12.dp),
@@ -796,12 +867,16 @@ fun PosCounterPane(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                "%.2f %s (%.3f kg)".format(
-                                                    Locale.US,
-                                                    item.inputQtyDisplay,
-                                                    item.massUnitCode,
-                                                    item.baseGrams / 1000.0
-                                                ),
+                                                if (isPieceLine) {
+                                                    UomConverter.formatBaseQty(item.baseGrams, "PIECE")
+                                                } else {
+                                                    "%.2f %s (%.3f kg)".format(
+                                                        Locale.US,
+                                                        item.inputQtyDisplay,
+                                                        item.massUnitCode,
+                                                        item.baseGrams / 1000.0
+                                                    )
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = FreshStockColors.TextSecondary
                                             )
@@ -820,57 +895,20 @@ fun PosCounterPane(
                                 }
                             }
                         }
+                    }
 
-                        item(key = "receipt-divider") {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = FreshStockColors.BorderLight)
-                        }
-
-                        item(key = "receipt-discount") {
-                            OutlinedTextField(
-                                value = discountDisplayInput,
-                                onValueChange = { discountDisplayInput = it },
-                                label = { Text("Discount (${selectedPayment.currencyTag})") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                shape = ContinuousRoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        if (selectedPayment.methodCode == "CASH" && cart.isNotEmpty()) {
-                            item(key = "receipt-cash-tendered") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = cashTenderedInput,
-                                        onValueChange = {
-                                            cashTenderedInput = it
-                                            userEditedTendered = true
-                                        },
-                                        label = { Text("Cash Tendered (${selectedPayment.currencyTag})") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        shape = ContinuousRoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text("Change", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
-                                        Text(
-                                            "${selectedPayment.currencyTag} %.2f".format(Locale.US, cashChangeCents / 100.0),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = FreshStockColors.GreenPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (cartExceedsStock) {
-                            item(key = "receipt-stock-warning") {
+                    // Pinned Bottom Controls (Stuck at bottom with distinct tinted background)
+                    Surface(
+                        color = Color(0xFFE9EFF6),
+                        shape = ContinuousRoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+                        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (cartExceedsStock) {
                                 Surface(
                                     color = FreshStockColors.ErrorSoft,
                                     shape = ContinuousRoundedCornerShape(10.dp),
@@ -881,7 +919,81 @@ fun PosCounterPane(
                                         color = FreshStockColors.ErrorRed,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(10.dp)
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = discountDisplayInput,
+                                    onValueChange = { discountDisplayInput = it },
+                                    label = { Text("Discount (${selectedPayment.currencyTag})", maxLines = 1, softWrap = false) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    shape = ContinuousRoundedCornerShape(12.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                if (selectedPayment.methodCode == "CASH") {
+                                    OutlinedTextField(
+                                        value = cashTenderedInput,
+                                        onValueChange = {
+                                            cashTenderedInput = it
+                                            userEditedTendered = true
+                                        },
+                                        label = { Text("Tendered (${selectedPayment.currencyTag})", maxLines = 1, softWrap = false) },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        shape = ContinuousRoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedContainerColor = Color.White,
+                                            unfocusedContainerColor = Color.White
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Surface(
+                                        color = Color.White,
+                                        shape = ContinuousRoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                                        modifier = Modifier.weight(1f).height(56.dp)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text("Method", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
+                                            Text(selectedPayment.methodLabel, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (selectedPayment.methodCode == "CASH" && cart.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Subtotal: ${selectedPayment.currencyTag} %.2f".format(Locale.US, subtotalDisplayCents / 100.0),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = FreshStockColors.TextSecondary
+                                    )
+                                    Text(
+                                        "Change: ${selectedPayment.currencyTag} %.2f".format(Locale.US, cashChangeCents / 100.0),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = FreshStockColors.GreenPrimary
                                     )
                                 }
                             }

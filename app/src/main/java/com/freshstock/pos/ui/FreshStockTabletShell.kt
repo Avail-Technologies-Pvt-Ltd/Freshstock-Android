@@ -28,13 +28,16 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Sell
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -42,6 +45,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,8 +56,6 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -75,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.freshstock.pos.BuildConfig
 import com.freshstock.pos.R
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
@@ -86,20 +90,28 @@ import com.freshstock.pos.domain.repository.IncomingTransferLineDraft
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
 import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
+import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.preferences.AppPreferences
+import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.PrinterProfile
 import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
+import com.freshstock.pos.ui.components.FreshAlertItem
+import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.FreshSweetToastBanner
+import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.screens.BatchesManagementPane
 import com.freshstock.pos.ui.screens.DashboardPane
+import com.freshstock.pos.ui.screens.ExpensesPane
 import com.freshstock.pos.ui.screens.OfflineReportsPane
 import com.freshstock.pos.ui.screens.PosCounterPane
 import com.freshstock.pos.ui.screens.ProductsManagementPane
 import com.freshstock.pos.ui.screens.ProfileUsersPane
+import kotlinx.coroutines.delay
 import com.freshstock.pos.ui.screens.RoleBadge
 import com.freshstock.pos.ui.screens.SalesPane
 import com.freshstock.pos.ui.screens.SettingsHubPane
@@ -116,6 +128,7 @@ enum class TabletTab(val label: String, val icon: ImageVector) {
     STOCK("Stock", Icons.Rounded.Inventory2),
     BATCHES("Batches", Icons.Rounded.Layers),
     INVOICES("Receiving Invoices", Icons.Rounded.Receipt),
+    EXPENSES("Expenses", Icons.Rounded.Payments),
     SALES("Sales", Icons.Rounded.Sell),
     TRANSACTIONS("Transactions", Icons.AutoMirrored.Rounded.ReceiptLong),
     REPORTS("Reports", Icons.Rounded.Assessment),
@@ -147,19 +160,30 @@ fun FreshStockTabletShell(
     onSaveUserAccount: (String?, String, String, UserRole, String, Boolean) -> Unit,
     onResetUserPassword: (String, String) -> Unit,
     onSavePreferences: (AppPreferences) -> Unit,
+    onSaveCompanyDetails: (String, String, String, String, String, String, String) -> Unit,
     onSetDefaultCurrency: (String) -> Unit,
     onCheckout: (List<UiCartItem>, String, String, Double, Long?, Long, () -> Unit) -> Unit,
-    onSaveProduct: (String?, String, String, String?, String?, String?, String, String, Long, Long, Boolean, Long) -> Unit,
-    onSaveCategory: (String?, String, String?, Int?) -> Unit,
+    onSaveProduct: (String?, String, String, String?, String?, String?, String, String, Int) -> Unit,
+    onSaveCategory: (String?, String, Int?) -> Unit,
     onDeleteCategory: (String) -> Unit,
-    onSaveDepartment: (String) -> Unit,
     onAdjustStock: (String, Long, Long, String) -> Unit,
     onMarkBatchExpired: (String) -> Unit,
     onPostInvoice: (String?, String?, String, List<SupplierInvoiceLineDraft>, String, Long, String, String, Long) -> Unit,
     onAddFollowUpPayment: (String, Long, String, String) -> Unit,
     onAddSupplier: (String, String, String) -> Unit,
     onRecordSpoilage: (String, Long, String) -> Unit,
-    onUpdatePriceAndThresholds: (String, Long, Long, Long) -> Unit,
+    onUpdateStockSettings: (String, Long, Long, Long, Boolean) -> Unit,
+    onSaveExpense: (String?, String, String, String, Long, Long, String, String, Long, String, Boolean, String, Int, Boolean) -> Unit,
+    onAddExpensePayment: (String, Long, String, String) -> Unit,
+    onUpdateExpenseRecurrence: (String, Boolean, String, Int, Boolean, String) -> Unit,
+    onSaveExpenseCategory: (String?, String, String) -> Unit,
+    onDeleteExpenseCategory: (String) -> Unit,
+    onDismissAlert: (FreshAlertItem) -> Unit,
+    onRestoreDismissedAlerts: () -> Unit,
+    onSelectDayEndDate: (Long) -> Unit,
+    onPrintDayEnd: (DayEndReportData) -> Unit,
+    onShareDayEndPng: (DayEndReportData) -> Unit,
+    onShareDayEndPdf: (DayEndReportData) -> Unit,
     onApplyMassPrices: (List<Pair<String, Long>>) -> Unit,
     onSaveAdjustmentReason: (String, String, String) -> Unit,
     onRecordBatchAdjustment: (String, Boolean, Long, String?, String, String) -> Unit,
@@ -195,6 +219,8 @@ fun FreshStockTabletShell(
     onFlushPrintQueue: () -> Unit,
     onPairPortal: (String, String) -> Unit,
     onSyncNow: () -> Unit,
+    onPingSubscription: () -> Unit,
+    onRedeemSubscriptionKey: (String) -> Unit,
     onDismissStatus: () -> Unit
 ) {
     val permissions = state.permissions
@@ -205,7 +231,9 @@ fun FreshStockTabletShell(
         )
     }
     var showSwitchDialog by remember { mutableStateOf(false) }
-    val snackbarHostState = remember { SnackbarHostState() }
+    var showUserDropdown by remember { mutableStateOf(false) }
+    var showLogoutConfirm by remember { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
@@ -218,6 +246,7 @@ fun FreshStockTabletShell(
                 TabletTab.STOCK,
                 TabletTab.BATCHES,
                 TabletTab.INVOICES,
+                TabletTab.EXPENSES,
                 TabletTab.SALES,
                 TabletTab.TRANSACTIONS,
                 TabletTab.REPORTS,
@@ -230,6 +259,7 @@ fun FreshStockTabletShell(
                 TabletTab.STOCK,
                 TabletTab.BATCHES,
                 TabletTab.INVOICES,
+                TabletTab.EXPENSES,
                 TabletTab.SALES,
                 TabletTab.TRANSACTIONS,
                 TabletTab.REPORTS
@@ -250,8 +280,14 @@ fun FreshStockTabletShell(
     LaunchedEffect(state.statusMessage) {
         val msg = state.statusMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            toastMessage = msg
             onDismissStatus()
+        }
+    }
+    LaunchedEffect(toastMessage) {
+        if (!toastMessage.isNullOrBlank()) {
+            delay(3600L)
+            toastMessage = null
         }
     }
 
@@ -287,8 +323,7 @@ fun FreshStockTabletShell(
         }
     ) {
         Scaffold(
-            containerColor = Color.Transparent,
-            snackbarHost = { SnackbarHost(snackbarHostState) }
+            containerColor = Color.Transparent
         ) { padding ->
             Row(
                 modifier = Modifier
@@ -367,7 +402,7 @@ fun FreshStockTabletShell(
                                         }
                                     }
                                     Text(
-                                        text = "${state.deviceConfig?.branchCode ?: "BR01"} — ${state.deviceConfig?.branchName ?: "Main Branch"} • Offline-First",
+                                        text = "${state.deviceConfig?.branchCode ?: "BR01"} - ${state.deviceConfig?.branchName ?: "Main Branch"} • Offline-First",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = FreshStockColors.TextSecondary
                                     )
@@ -375,6 +410,44 @@ fun FreshStockTabletShell(
                             }
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val sub = state.subscriptionSnapshot
+                                val subDateText = remember(sub.expiresAtMs) {
+                                    java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.US).format(java.util.Date(sub.expiresAtMs))
+                                }
+                                val (pillBg, pillFg, pillText) = when (sub.status) {
+                                    SubscriptionStatus.ACTIVE -> Triple(
+                                        FreshStockColors.GreenSoft,
+                                        FreshStockColors.GreenPrimary,
+                                        "Sub: ${sub.daysRemaining}d left (Exp $subDateText)"
+                                    )
+                                    SubscriptionStatus.GRACE -> Triple(
+                                        FreshStockColors.WarningSoft,
+                                        FreshStockColors.WarningAmber,
+                                        "Grace: ${sub.graceDaysRemaining}d left"
+                                    )
+                                    SubscriptionStatus.READ_ONLY -> Triple(
+                                        FreshStockColors.ErrorSoft,
+                                        FreshStockColors.ErrorRed,
+                                        "READ-ONLY"
+                                    )
+                                }
+                                Surface(
+                                    color = pillBg,
+                                    shape = ContinuousRoundedCornerShape(999.dp),
+                                    onClick = {
+                                        if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS else onPingSubscription()
+                                    }
+                                ) {
+                                    Text(
+                                        text = pillText,
+                                        color = pillFg,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
                                 if (pendingPrints > 0) {
                                     Surface(color = FreshStockColors.WarningSoft, shape = ContinuousRoundedCornerShape(8.dp)) {
                                         Row(
@@ -394,24 +467,71 @@ fun FreshStockTabletShell(
                                         }
                                     }
                                 }
-                                RoleBadge(state.activeRole)
-                                Text(
-                                    text = state.activeUser?.fullName ?: "Operator",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = FreshStockColors.NavyDark,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                                OutlinedButton(onClick = { showSwitchDialog = true }) {
-                                    Text("Switch Account", maxLines = 1, softWrap = false)
-                                }
-                                IconButton(onClick = onLogout) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.Logout,
-                                        contentDescription = "Sign Out",
-                                        tint = FreshStockColors.ErrorRed
-                                    )
+                                // User Dropdown (no role badge): Profile, Switch Account, Logout with confirmation
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showUserDropdown = true },
+                                        shape = ContinuousRoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = FreshStockColors.NavyDark,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = state.activeUser?.fullName ?: "Operator",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = FreshStockColors.NavyDark,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(
+                                            Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Account Menu",
+                                            tint = FreshStockColors.NavyDark,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showUserDropdown,
+                                        onDismissRequest = { showUserDropdown = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("My Profile & Accounts") },
+                                            leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                            onClick = {
+                                                showUserDropdown = false
+                                                activeTab = TabletTab.PROFILE
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Switch Account") },
+                                            leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                            onClick = {
+                                                showUserDropdown = false
+                                                showSwitchDialog = true
+                                            }
+                                        )
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Logout", color = FreshStockColors.ErrorRed, fontWeight = FontWeight.SemiBold) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.Logout,
+                                                    contentDescription = null,
+                                                    tint = FreshStockColors.ErrorRed
+                                                )
+                                            },
+                                            onClick = {
+                                                showUserDropdown = false
+                                                showLogoutConfirm = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -421,12 +541,19 @@ fun FreshStockTabletShell(
                         when (activeTab) {
                             TabletTab.DASHBOARD -> DashboardPane(
                                 operatorName = state.activeUser?.fullName ?: "Operator",
+                                companyName = state.deviceConfig?.companyName ?: "FreshStock POS",
+                                branchName = state.deviceConfig?.branchName ?: "Main Branch",
                                 permissions = permissions,
                                 currencyCode = currency,
+                                subscriptionSnapshot = state.subscriptionSnapshot,
                                 kpi = state.kpiSummary,
+                                shrinkageSummary = state.shrinkageSummary,
+                                customerReturnsCents = state.customerReturnsCents,
                                 valuations = state.valuations,
-                                products = state.products,
+                                products = state.allProducts,
                                 batches = state.batches,
+                                dismissedAlerts = state.dismissedAlerts,
+                                expiryWarningDays = state.appPreferences.expiryWarningDays,
                                 paymentBreakdown = state.paymentBreakdown,
                                 productSales = state.productSales,
                                 recentSales = state.recentSales,
@@ -434,7 +561,13 @@ fun FreshStockTabletShell(
                                 onOpenPos = { activeTab = TabletTab.POS },
                                 onOpenInvoices = { activeTab = TabletTab.INVOICES },
                                 onOpenStock = { activeTab = TabletTab.STOCK },
-                                onSyncNow = onSyncNow
+                                onSyncNow = onSyncNow,
+                                onOpenSubscriptionSettings = {
+                                    if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS
+                                    else onPingSubscription()
+                                },
+                                onDismissAlert = onDismissAlert,
+                                onRestoreDismissedAlerts = onRestoreDismissedAlerts
                             )
                             TabletTab.POS -> PosCounterPane(
                                 categories = state.categories,
@@ -448,23 +581,19 @@ fun FreshStockTabletShell(
                             )
                             TabletTab.PRODUCTS -> ProductsManagementPane(
                                 companyName = state.deviceConfig?.companyName ?: "FreshStock Butchery",
-                                departments = state.departments,
+                                currencyCode = currency,
                                 categories = state.categories,
                                 products = state.allProducts,
-                                valuations = state.valuations,
-                                currencies = state.currencies,
                                 onSaveProduct = onSaveProduct,
                                 onSaveCategory = onSaveCategory,
                                 onDeleteCategory = onDeleteCategory,
-                                onSaveDepartment = onSaveDepartment,
                                 onPrintProductLabel = onPrintProductLabel
                             )
                             TabletTab.STOCK -> StockManagementPane(
                                 permissions = permissions,
                                 companyName = state.deviceConfig?.companyName ?: "FreshStock Butchery",
                                 branchName = state.deviceConfig?.branchName ?: "Main Branch",
-                                products = state.products,
-                                departments = state.departments,
+                                products = state.allProducts,
                                 categories = state.categories,
                                 suppliers = state.suppliers,
                                 invoices = state.recentInvoices,
@@ -481,7 +610,7 @@ fun FreshStockTabletShell(
                                 stockTransferItems = state.stockTransferItems,
                                 currencyCode = currency,
                                 onAdjustStock = onAdjustStock,
-                                onUpdatePriceAndThresholds = onUpdatePriceAndThresholds,
+                                onUpdateStockSettings = onUpdateStockSettings,
                                 onApplyMassPrices = onApplyMassPrices,
                                 onSaveAdjustmentReason = onSaveAdjustmentReason,
                                 onReverseBatchAdjustment = onReverseBatchAdjustment,
@@ -506,6 +635,7 @@ fun FreshStockTabletShell(
                                 returnReasons = state.returnReasons,
                                 returnsOut = state.returnsOut,
                                 currencyCode = currency,
+                                expiryWarningDays = state.appPreferences.expiryWarningDays,
                                 onMarkBatchExpired = onMarkBatchExpired,
                                 onRecordBatchAdjustment = onRecordBatchAdjustment,
                                 onRecordReturnOut = onRecordReturnOut,
@@ -513,7 +643,7 @@ fun FreshStockTabletShell(
                             )
                             TabletTab.INVOICES -> SupplierIntakePane(
                                 suppliers = state.suppliers,
-                                products = state.products,
+                                products = state.allProducts,
                                 batches = state.batches,
                                 recentInvoices = state.recentInvoices,
                                 invoiceItems = state.invoiceItems,
@@ -524,6 +654,17 @@ fun FreshStockTabletShell(
                                 onAddFollowUpPayment = onAddFollowUpPayment,
                                 onAddSupplier = onAddSupplier,
                                 onRecordSpoilage = onRecordSpoilage
+                            )
+                            TabletTab.EXPENSES -> ExpensesPane(
+                                expenseCategories = state.expenseCategories,
+                                expenses = state.expenses,
+                                expensePayments = state.expensePayments,
+                                currencyCode = currency,
+                                onSaveExpense = onSaveExpense,
+                                onAddExpensePayment = onAddExpensePayment,
+                                onUpdateExpenseRecurrence = onUpdateExpenseRecurrence,
+                                onSaveExpenseCategory = onSaveExpenseCategory,
+                                onDeleteExpenseCategory = onDeleteExpenseCategory
                             )
                             TabletTab.SALES -> SalesPane(
                                 permissions = permissions,
@@ -547,6 +688,9 @@ fun FreshStockTabletShell(
                                 permissions = permissions,
                                 reportDaysBack = state.reportDaysBack,
                                 kpi = state.kpiSummary,
+                                shrinkageSummary = state.shrinkageSummary,
+                                customerReturnsCents = state.customerReturnsCents,
+                                productShrinkage = state.productShrinkage,
                                 paymentBreakdown = state.paymentBreakdown,
                                 productSales = state.productSales,
                                 categoryBreakdown = state.categoryBreakdown,
@@ -555,12 +699,19 @@ fun FreshStockTabletShell(
                                 valuations = state.valuations,
                                 currencyCode = currency,
                                 onChangeRange = onChangeReportRange,
-                                onSyncNow = onSyncNow
+                                onSyncNow = onSyncNow,
+                                dayEndReport = state.dayEndReport,
+                                dayEndDateMillis = state.dayEndDateMillis,
+                                onSelectDayEndDate = onSelectDayEndDate,
+                                onPrintDayEnd = onPrintDayEnd,
+                                onShareDayEndPng = onShareDayEndPng,
+                                onShareDayEndPdf = onShareDayEndPdf
                             )
                             TabletTab.SETTINGS -> SettingsHubPane(
                                 currencies = state.currencies,
                                 massUnits = state.massUnits,
                                 deviceConfig = state.deviceConfig,
+                                subscriptionSnapshot = state.subscriptionSnapshot,
                                 backups = state.backups,
                                 printJobs = state.printJobs,
                                 printerSettings = state.printerSettings,
@@ -568,6 +719,7 @@ fun FreshStockTabletShell(
                                 appPreferences = state.appPreferences,
                                 pairedBtDevices = state.pairedBtDevices,
                                 onSavePreferences = onSavePreferences,
+                                onSaveCompanyDetails = onSaveCompanyDetails,
                                 onSetDefaultCurrency = onSetDefaultCurrency,
                                 onSaveCurrency = onSaveCurrency,
                                 onSaveMassUnit = onSaveMassUnit,
@@ -584,7 +736,9 @@ fun FreshStockTabletShell(
                                 onTestPrint = onTestPrint,
                                 onFlushPrintQueue = onFlushPrintQueue,
                                 onPairPortal = onPairPortal,
-                                onSyncNow = onSyncNow
+                                onSyncNow = onSyncNow,
+                                onPingSubscription = onPingSubscription,
+                                onRedeemSubscriptionKey = onRedeemSubscriptionKey
                             )
                             TabletTab.PROFILE -> ProfileUsersPane(
                                 activeUser = state.activeUser,
@@ -597,6 +751,13 @@ fun FreshStockTabletShell(
                                 onResetUserPassword = onResetUserPassword
                             )
                         }
+
+                        // SweetAlert2-style floating notification toast
+                        FreshSweetToastBanner(
+                            message = toastMessage,
+                            onDismiss = { toastMessage = null },
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        )
                     }
                 }
             }
@@ -665,6 +826,22 @@ fun FreshStockTabletShell(
                 ) { Text("Sign In") }
             },
             dismissButton = { TextButton(onClick = { showSwitchDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showLogoutConfirm) {
+        FreshSweetConfirmDialog(
+            visible = true,
+            type = SweetAlertType.QUESTION,
+            title = "Are you sure?",
+            message = "Do you want to log out of your current POS operator session?",
+            confirmText = "Yes, Logout",
+            confirmColor = FreshStockColors.ErrorRed,
+            onConfirm = {
+                showLogoutConfirm = false
+                onLogout()
+            },
+            onDismiss = { showLogoutConfirm = false }
         )
     }
 }
@@ -750,16 +927,52 @@ private fun NavigationContent(
             }
         }
 
-        // Pinned Profile Footer
+        // Bottom-left software name and version badge
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             HorizontalDivider(color = FreshStockColors.NavyMid)
-            SidebarProfileItem(
-                fullName = activeUserName,
-                roleLabel = activeRoleLabel,
-                expanded = expanded,
-                selected = activeTab == TabletTab.PROFILE,
-                onClick = { onSelectTab(TabletTab.PROFILE) }
-            )
+            Surface(
+                color = FreshStockColors.NavyMid,
+                shape = ContinuousRoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center
+                ) {
+                    Surface(
+                        color = FreshStockColors.BrandCream,
+                        shape = CircleShape,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.freshstock_logo),
+                            contentDescription = "FreshStock POS",
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    if (expanded) {
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "FreshStock POS",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                color = FreshStockColors.NavyMuted,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

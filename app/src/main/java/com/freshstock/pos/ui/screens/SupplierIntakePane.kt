@@ -159,7 +159,11 @@ fun SupplierIntakePane(
     val filteredInvoices = remember(recentInvoices, searchQuery, statusFilter, supplierMap) {
         recentInvoices.filter { inv ->
             val supName = supplierMap[inv.supplierId]?.name ?: ""
-            val stOk = statusFilter == "ALL" || inv.status.equals(statusFilter, ignoreCase = true)
+            val stOk = when (statusFilter) {
+                "ALL" -> true
+                "UNPAID" -> inv.status.equals("UNPAID", ignoreCase = true) || inv.status.equals("CREDIT", ignoreCase = true)
+                else -> inv.status.equals(statusFilter, ignoreCase = true)
+            }
             val qOk = searchQuery.isBlank() ||
                 inv.invoiceNumber.contains(searchQuery, ignoreCase = true) ||
                 supName.contains(searchQuery, ignoreCase = true) ||
@@ -237,7 +241,7 @@ fun SupplierIntakePane(
         // Status Filters
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ALL" to "All Invoices", "PAID" to "Paid", "PARTIAL" to "Partial", "CREDIT" to "On Credit", "POSTED" to "Posted").forEach { (code, label) ->
+                listOf("ALL" to "All Invoices", "UNPAID" to "Unpaid", "PARTIAL" to "Partial", "PAID" to "Paid").forEach { (code, label) ->
                     FilterChip(
                         selected = statusFilter == code,
                         onClick = { statusFilter = code },
@@ -265,9 +269,9 @@ fun SupplierIntakePane(
                     Text("RECEIVED", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.05f))
                     Text("LINES", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.55f))
                     Text("TOTAL", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f))
-                    Text("PAID", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.15f))
-                    Text("BALANCE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.9f))
-                    Text("STATUS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                    Text("PAID", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.1f))
+                    Text("BALANCE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.85f))
+                    Text("STATUS & PAY", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.15f))
                 }
             }
         }
@@ -313,10 +317,14 @@ fun SupplierIntakePane(
                         Text("$linesCount", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.55f))
                         Text("$currencyCode %.2f".format(Locale.US, inv.totalCostCents / 100.0), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, modifier = Modifier.weight(0.95f).padding(end = 6.dp))
                         Text(
-                            "$currencyCode %.2f (%s)".format(Locale.US, inv.amountPaidCents / 100.0, inv.paymentMethod),
+                            if (inv.amountPaidCents > 0L) {
+                                "$currencyCode %.2f (%s)".format(Locale.US, inv.amountPaidCents / 100.0, inv.paymentMethod)
+                            } else {
+                                "$currencyCode 0.00"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = FreshStockColors.GreenPrimary,
-                            modifier = Modifier.weight(1.15f).padding(end = 6.dp)
+                            color = if (inv.amountPaidCents > 0L) FreshStockColors.GreenPrimary else FreshStockColors.TextSecondary,
+                            modifier = Modifier.weight(1.1f).padding(end = 6.dp)
                         )
                         Text(
                             "$currencyCode %.2f".format(Locale.US, balanceCents / 100.0),
@@ -324,11 +332,16 @@ fun SupplierIntakePane(
                             color = if (balanceCents > 0L) FreshStockColors.WarningAmber else FreshStockColors.TextSecondary,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.weight(0.9f).padding(end = 6.dp)
+                            modifier = Modifier.weight(0.85f).padding(end = 6.dp)
                         )
-                        Box(modifier = Modifier.weight(0.8f)) {
+                        Row(
+                            modifier = Modifier.weight(1.15f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val normalizedStatus = if (inv.status.equals("CREDIT", ignoreCase = true)) "UNPAID" else inv.status
                             Surface(
-                                color = when (inv.status) {
+                                color = when (normalizedStatus) {
                                     "PAID", "POSTED" -> FreshStockColors.GreenSoft
                                     "PARTIAL" -> FreshStockColors.WarningSoft
                                     else -> FreshStockColors.ErrorSoft
@@ -336,8 +349,8 @@ fun SupplierIntakePane(
                                 shape = ContinuousRoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    inv.status,
-                                    color = when (inv.status) {
+                                    normalizedStatus,
+                                    color = when (normalizedStatus) {
                                         "PAID", "POSTED" -> FreshStockColors.GreenOnSoft
                                         "PARTIAL" -> FreshStockColors.WarningAmber
                                         else -> FreshStockColors.ErrorRed
@@ -346,6 +359,16 @@ fun SupplierIntakePane(
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
+                            }
+                            if (balanceCents > 0L) {
+                                OutlinedButton(
+                                    onClick = { payInvoiceTarget = inv },
+                                    shape = ContinuousRoundedCornerShape(8.dp),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("Pay", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = FreshStockColors.GreenPrimary)
+                                }
                             }
                         }
                     }
@@ -376,7 +399,7 @@ fun SupplierIntakePane(
         val balanceCents = (inv.totalCostCents - inv.amountPaidCents).coerceAtLeast(0L)
         AlertDialog(
             onDismissRequest = { inspectingInvoice = null },
-            title = { Text("Invoice ${inv.invoiceNumber} — $supName", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Invoice ${inv.invoiceNumber} - $supName", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text("Received: ${fmt.format(Date(inv.receivedAt))} • Status: ${inv.status}", style = MaterialTheme.typography.bodySmall)
@@ -439,16 +462,25 @@ fun SupplierIntakePane(
         var refText by remember { mutableStateOf("PAY-${inv.invoiceNumber}-2") }
         AlertDialog(
             onDismissRequest = { payInvoiceTarget = null },
-            title = { Text("Record Payment — ${inv.invoiceNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Record Payment - ${inv.invoiceNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Remaining Balance: $currencyCode %.2f".format(Locale.US, balanceCents / 100.0), fontWeight = FontWeight.SemiBold, color = FreshStockColors.WarningAmber)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Balance: $currencyCode %.2f".format(Locale.US, balanceCents / 100.0), fontWeight = FontWeight.SemiBold, color = FreshStockColors.WarningAmber)
+                        TextButton(onClick = { amtText = "%.2f".format(Locale.US, balanceCents / 100.0) }) {
+                            Text("Pay Full")
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("CASH" to "Cash", "BANK_TRANSFER" to "Bank", "MOBILE_MONEY" to "Mobile").forEach { (code, label) ->
                             FilterChip(selected = method == code, onClick = { method = code }, label = { Text(label) })
                         }
                     }
-                    OutlinedTextField(value = amtText, onValueChange = { amtText = it }, label = { Text("Amount ($currencyCode)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    OutlinedTextField(value = amtText, onValueChange = { amtText = it }, label = { Text("Amount ($currencyCode) - partial or full") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     OutlinedTextField(value = refText, onValueChange = { refText = it }, label = { Text("Reference") }, singleLine = true)
                 }
             },
@@ -774,25 +806,38 @@ private fun ReceiveInvoiceModal(
             typedProductName = "${products.first().name} (${products.first().baseUom})"
         }
     }
-    var selectedUom by remember(uoms) { mutableStateOf(uoms.first()) }
+    fun defaultUomForProduct(product: ProductEntity?): UomOption {
+        val isPiece = product?.baseUom.equals("PIECE", ignoreCase = true)
+        return if (isPiece) {
+            uoms.firstOrNull { it.code.equals("PIECE", ignoreCase = true) || it.code.equals("PCS", ignoreCase = true) }
+                ?: UomOption("PIECE", "Piece", 1000L)
+        } else {
+            uoms.firstOrNull { !it.code.equals("PIECE", ignoreCase = true) && !it.code.equals("PCS", ignoreCase = true) }
+                ?: uoms.first()
+        }
+    }
+
+    var selectedUom by remember(uoms) { mutableStateOf(defaultUomForProduct(selectedProduct)) }
     var uomMenuOpen by remember { mutableStateOf(false) }
-    var qtyInput by remember { mutableStateOf("25.000") }
+    var qtyInput by remember { mutableStateOf(if (selectedProduct?.baseUom.equals("PIECE", ignoreCase = true)) "10" else "25.000") }
     var unitCostInput by remember {
-        mutableStateOf("%.2f".format(Locale.US, ((products.firstOrNull()?.sellPriceCents ?: 1000L) * 0.65) / 100.0))
+        mutableStateOf("%.2f".format(Locale.US, ((products.firstOrNull()?.sellPriceCents ?: 0L) * 0.65) / 100.0))
     }
     var expiryDaysInput by remember { mutableStateOf("14") }
 
-    // Prefill default line item so user can immediately add more or review right away!
+    // Prefill default line item matching product UOM so user can immediately add more or review right away
     val draftLines = remember {
         mutableStateListOf<UiInvoiceLine>().apply {
             products.firstOrNull()?.let { p ->
+                val initialUom = defaultUomForProduct(p)
                 val estCostCents = (p.sellPriceCents * 0.65).roundToLong()
+                val initQtyMilli = if (p.baseUom.equals("PIECE", ignoreCase = true)) 10_000L else 25_000L
                 add(
                     UiInvoiceLine(
                         product = p,
-                        qtyMilli = 25_000L,
-                        uomCode = uoms.first().code,
-                        factorToBase = uoms.first().factorToBase,
+                        qtyMilli = initQtyMilli,
+                        uomCode = initialUom.code,
+                        factorToBase = initialUom.factorToBase,
                         unitCostPerInputCents = estCostCents,
                         expiryDate = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(14)
                     )
@@ -805,24 +850,6 @@ private fun ReceiveInvoiceModal(
     var discountInput by remember { mutableStateOf("0.00") }
     val discountCents = ((discountInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
     val totalInvoiceCents = (subtotalInvoiceCents - discountCents).coerceAtLeast(0L)
-
-    var paymentMethod by remember { mutableStateOf("CASH") }
-    var amountPaidInput by remember { mutableStateOf("%.2f".format(Locale.US, totalInvoiceCents / 100.0)) }
-    var userEditedPaid by remember { mutableStateOf(false) }
-    var paymentRefInput by remember { mutableStateOf("PAY-$defaultInvNo") }
-
-    LaunchedEffect(totalInvoiceCents, paymentMethod) {
-        if (!userEditedPaid) {
-            amountPaidInput = if (paymentMethod == "CREDIT_ON_ACCOUNT") {
-                "0.00"
-            } else {
-                "%.2f".format(Locale.US, totalInvoiceCents / 100.0)
-            }
-        }
-    }
-
-    val parsedPaidCents = ((amountPaidInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-    val balanceCents = (totalInvoiceCents - parsedPaidCents).coerceAtLeast(0L)
     val modalScrollState = rememberScrollState()
 
     Dialog(
@@ -854,7 +881,7 @@ private fun ReceiveInvoiceModal(
                             color = FreshStockColors.NavyDark
                         )
                         Text(
-                            text = if (!isReviewStep) "Step 1 of 2 — Supplier, Item Lines & Payment Made" else "Step 2 of 2 — Verify FIFO Batches & Payment Totals",
+                            text = if (!isReviewStep) "Step 1 of 2: Supplier & Item Lines (Received Unpaid)" else "Step 2 of 2: Verify FIFO Batches & Invoice Total",
                             style = MaterialTheme.typography.bodySmall,
                             color = FreshStockColors.TextSecondary
                         )
@@ -980,6 +1007,10 @@ private fun ReceiveInvoiceModal(
                                     onSelect = { prod ->
                                         selectedProduct = prod
                                         typedProductName = prod.name
+                                        selectedUom = defaultUomForProduct(prod)
+                                        if (prod.baseUom.equals("PIECE", ignoreCase = true) && qtyInput == "25.000") {
+                                            qtyInput = "10"
+                                        }
                                         unitCostInput = "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -1059,7 +1090,7 @@ private fun ReceiveInvoiceModal(
 
                                 // Current Draft Item Lines Table
                                 HorizontalDivider(color = FreshStockColors.BorderLight)
-                                Text("Invoice Item Lines (${draftLines.size}) — Total: $currencyCode %.2f".format(Locale.US, totalInvoiceCents / 100.0), fontWeight = FontWeight.SemiBold)
+                                Text("Invoice Item Lines (${draftLines.size}) - Total: $currencyCode %.2f".format(Locale.US, totalInvoiceCents / 100.0), fontWeight = FontWeight.SemiBold)
                                 draftLines.forEachIndexed { idx, line ->
                                     val baseQty = UomConverter.toBaseQty(line.qtyMilli, line.factorToBase)
                                     val lineCost = (line.qtyMilli * line.unitCostPerInputCents) / 1000L
@@ -1069,7 +1100,7 @@ private fun ReceiveInvoiceModal(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "${idx + 1}. ${line.displayName}${if (line.isNewProduct) " [NEW]" else ""} — ${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} (${UomConverter.formatBaseQty(baseQty, line.baseUom)}) @ $currencyCode %.2f".format(Locale.US, line.unitCostPerInputCents / 100.0),
+                                            "${idx + 1}. ${line.displayName}${if (line.isNewProduct) " [NEW]" else ""} - ${if (line.baseUom.equals("PIECE", true)) UomConverter.formatBaseQty(baseQty, "PIECE") else "${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} (${UomConverter.formatBaseQty(baseQty, line.baseUom)})"} @ $currencyCode %.2f".format(Locale.US, line.unitCostPerInputCents / 100.0),
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -1082,60 +1113,34 @@ private fun ReceiveInvoiceModal(
                             }
                         }
 
-                        // Payments Made Section
+                        // Invoice Discount & Unpaid Terms Card (payments recorded separately)
                         Surface(
                             color = FreshStockColors.SurfaceMuted,
                             shape = ContinuousRoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, FreshStockColors.BorderLight),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Payment Made to Supplier", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(
-                                        "CASH" to "Cash",
-                                        "BANK_TRANSFER" to "Bank Transfer",
-                                        "MOBILE_MONEY" to "Mobile Money",
-                                        "CREDIT_ON_ACCOUNT" to "On Credit"
-                                    ).forEach { (code, label) ->
-                                        FilterChip(
-                                            selected = paymentMethod == code,
-                                            onClick = {
-                                                paymentMethod = code
-                                                userEditedPaid = false
-                                            },
-                                            label = { Text(label, maxLines = 1, softWrap = false) }
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedTextField(
-                                        value = amountPaidInput,
-                                        onValueChange = {
-                                            amountPaidInput = it
-                                            userEditedPaid = true
-                                        },
-                                        label = { Text("Amount Paid ($currencyCode)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    OutlinedTextField(
-                                        value = discountInput,
-                                        onValueChange = { discountInput = it },
-                                        label = { Text("Discount ($currencyCode)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                        singleLine = true,
-                                        modifier = Modifier.weight(0.8f)
-                                    )
-                                    OutlinedTextField(
-                                        value = paymentRefInput,
-                                        onValueChange = { paymentRefInput = it },
-                                        label = { Text("Payment Reference / Receipt #") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1.4f)) {
+                                    Text("Separate Supplier Payment Workflow", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                    Text(
+                                        "Invoices post as UNPAID ($currencyCode ${"%.2f".format(Locale.US, totalInvoiceCents / 100.0)} balance). Add partial or full payments from the Invoices table.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FreshStockColors.TextSecondary
                                     )
                                 }
+                                OutlinedTextField(
+                                    value = discountInput,
+                                    onValueChange = { discountInput = it },
+                                    label = { Text("Invoice Discount ($currencyCode)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(0.7f)
+                                )
                             }
                         }
                     } else {
@@ -1146,9 +1151,9 @@ private fun ReceiveInvoiceModal(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Posting this invoice will log $currencyCode %.2f paid (${paymentMethod}) and create ${draftLines.size} active FIFO stock batch(es).".format(
+                                "Posting this invoice will create ${draftLines.size} active FIFO stock batch(es) and record an UNPAID balance of $currencyCode %.2f.".format(
                                     Locale.US,
-                                    parsedPaidCents / 100.0
+                                    totalInvoiceCents / 100.0
                                 ),
                                 color = FreshStockColors.GreenOnSoft,
                                 fontWeight = FontWeight.SemiBold,
@@ -1157,7 +1162,7 @@ private fun ReceiveInvoiceModal(
                         }
 
                         val supplierDisplay = selectedSupplier?.name
-                            ?: typedSupplierName.trim().takeIf { it.isNotBlank() }?.let { "$it (New — creates on commit)" }
+                            ?: typedSupplierName.trim().takeIf { it.isNotBlank() }?.let { "$it (New - creates on commit)" }
                             ?: "-"
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column {
@@ -1166,14 +1171,16 @@ private fun ReceiveInvoiceModal(
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 Text("Invoice Total: $currencyCode %.2f".format(Locale.US, totalInvoiceCents / 100.0), fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
-                                Text("Payment Made ($paymentMethod): $currencyCode %.2f".format(Locale.US, parsedPaidCents / 100.0), fontWeight = FontWeight.Bold, color = FreshStockColors.GreenPrimary)
-                                Text("Remaining Balance: $currencyCode %.2f".format(Locale.US, balanceCents / 100.0), color = if (balanceCents > 0L) FreshStockColors.WarningAmber else FreshStockColors.TextSecondary)
+                                if (discountCents > 0L) {
+                                    Text("Discount: -$currencyCode %.2f".format(Locale.US, discountCents / 100.0), color = FreshStockColors.GreenPrimary)
+                                }
+                                Text("Initial Status: UNPAID (Pay separately)", color = FreshStockColors.WarningAmber, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         HorizontalDivider(color = FreshStockColors.BorderLight)
                         Text(
-                            "Item Lines to Post (${draftLines.size}) — Tap any item to edit",
+                            "Item Lines to Post (${draftLines.size}) - Tap any item to edit",
                             fontWeight = FontWeight.Bold,
                             color = FreshStockColors.NavyDark
                         )
@@ -1275,6 +1282,7 @@ private fun ReceiveInvoiceModal(
                                             onSelect = { prod ->
                                                 editProduct = prod
                                                 editProductName = prod.name
+                                                editUom = defaultUomForProduct(prod)
                                                 editCost = "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)
                                             },
                                             modifier = Modifier.fillMaxWidth()
@@ -1403,7 +1411,7 @@ private fun ReceiveInvoiceModal(
                                         expiryDate = it.expiryDate
                                     )
                                 }
-                                onCommit(supId, newSupName, invoiceNumber, drafts, "", parsedPaidCents, paymentMethod, paymentRefInput, discountCents)
+                                onCommit(supId, newSupName, invoiceNumber, drafts, "", 0L, "UNPAID", "", discountCents)
                             }
                         ) {
                             Text("Confirm & Commit Invoice")

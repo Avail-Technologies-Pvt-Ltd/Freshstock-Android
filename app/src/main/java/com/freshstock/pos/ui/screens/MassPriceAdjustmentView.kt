@@ -40,7 +40,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.entity.CategoryEntity
-import com.freshstock.pos.data.local.entity.DepartmentEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.domain.fifo.MassPriceCalculator
@@ -56,14 +55,11 @@ fun LazyListScope.massPriceAdjustmentItems(
     permissions: RolePermissions,
     currencyCode: String,
     products: List<ProductEntity>,
-    departments: List<DepartmentEntity>,
     categories: List<CategoryEntity>,
     valuations: List<ProductStockValuationRow>,
     batches: List<InventoryBatchEntity>,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
-    selectedDepartmentId: String?,
-    onDepartmentChange: (String?) -> Unit,
     selectedCategoryId: String?,
     onCategoryChange: (String?) -> Unit,
     direction: PriceFormulaDirection,
@@ -77,18 +73,14 @@ fun LazyListScope.massPriceAdjustmentItems(
     previewPriceInputs: MutableMap<String, String>,
     onApplyBulkPrices: (List<Pair<String, Long>>) -> Unit
 ) {
-    val catMap = categories.associateBy { it.id }
     val valMap = valuations.associateBy { it.productId }
     val latestCostMap = batches.groupBy { it.productId }
         .mapValues { (_, list) -> list.maxByOrNull { it.receivedAt }?.unitCostCents ?: 0L }
 
-    val visibleCats = if (selectedDepartmentId == null) categories else categories.filter { it.departmentId == selectedDepartmentId }
     val filteredProducts = products.filter { p ->
-        val cat = p.categoryId?.let { catMap[it] }
-        val deptOk = selectedDepartmentId == null || cat?.departmentId == selectedDepartmentId
         val catOk = selectedCategoryId == null || p.categoryId == selectedCategoryId
         val qOk = searchQuery.isBlank() || p.name.contains(searchQuery, ignoreCase = true) || p.sku.contains(searchQuery, ignoreCase = true)
-        deptOk && catOk && qOk
+        catOk && qOk
     }
 
     fun avgCostFor(p: ProductEntity): Long {
@@ -149,19 +141,10 @@ fun LazyListScope.massPriceAdjustmentItems(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (departments.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = selectedDepartmentId == null, onClick = { onDepartmentChange(null); onCategoryChange(null) }, label = { Text("All Depts") })
-                        departments.forEach { d ->
-                            FilterChip(selected = selectedDepartmentId == d.id, onClick = { onDepartmentChange(d.id); onCategoryChange(null) }, label = { Text(d.name) })
-                        }
-                    }
-                }
-
-                if (visibleCats.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (categories.isNotEmpty()) {
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = selectedCategoryId == null, onClick = { onCategoryChange(null) }, label = { Text("All Categories") })
-                        visibleCats.forEach { c ->
+                        categories.forEach { c ->
                             FilterChip(selected = selectedCategoryId == c.id, onClick = { onCategoryChange(c.id) }, label = { Text(c.name) })
                         }
                     }

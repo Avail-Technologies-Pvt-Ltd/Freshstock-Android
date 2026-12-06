@@ -126,6 +126,19 @@ interface CatalogDao {
     @Query("UPDATE products SET sell_price_cents = :sellPriceCents, updated_at = :updatedAt WHERE id = :productId")
     suspend fun updateProductSellPrice(productId: String, sellPriceCents: Long, updatedAt: Long)
 
+    @Query("UPDATE products SET is_active = :isActive, updated_at = :updatedAt WHERE id = :productId")
+    suspend fun updateProductActiveStatus(productId: String, isActive: Boolean, updatedAt: Long)
+
+    @Query("UPDATE products SET sell_price_cents = :sellPriceCents, low_stock_base_qty = :lowStockBaseQty, reorder_base_qty = :reorderBaseQty, is_active = :isActive, updated_at = :updatedAt WHERE id = :productId")
+    suspend fun updateProductStockSettings(
+        productId: String,
+        sellPriceCents: Long,
+        lowStockBaseQty: Long,
+        reorderBaseQty: Long,
+        isActive: Boolean,
+        updatedAt: Long
+    )
+
     @Query("UPDATE products SET sell_price_cents = :sellPriceCents, low_stock_base_qty = :lowStockBaseQty, reorder_base_qty = :reorderBaseQty, updated_at = :updatedAt WHERE id = :productId")
     suspend fun updateProductPriceAndThresholds(
         productId: String,

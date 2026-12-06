@@ -23,7 +23,16 @@ data class DeviceConfigEntity(
     @ColumnInfo(name = "last_summary_sync_at") val lastSummarySyncAt: Long? = null,
     @ColumnInfo(name = "last_catalog_sync_at") val lastCatalogSyncAt: Long? = null,
     @ColumnInfo(name = "api_base_url") val apiBaseUrl: String = "",
-    @ColumnInfo(name = "device_token") val deviceToken: String = ""
+    @ColumnInfo(name = "device_token") val deviceToken: String = "",
+    @ColumnInfo(name = "owner_name") val ownerName: String = "",
+    @ColumnInfo(name = "owner_email") val ownerEmail: String = "",
+    @ColumnInfo(name = "phone") val phone: String = "",
+    @ColumnInfo(name = "branch_address", defaultValue = "") val branchAddress: String = "",
+    @ColumnInfo(name = "tax_number") val taxNumber: String = "",
+    @ColumnInfo(name = "subscription_ends_at") val subscriptionEndsAt: Long = 0L,
+    @ColumnInfo(name = "grace_period_days") val gracePeriodDays: Int = 30,
+    @ColumnInfo(name = "last_portal_ping_at") val lastPortalPingAt: Long? = null,
+    @ColumnInfo(name = "portal_registered") val portalRegistered: Boolean = false
 )
 
 @Entity(

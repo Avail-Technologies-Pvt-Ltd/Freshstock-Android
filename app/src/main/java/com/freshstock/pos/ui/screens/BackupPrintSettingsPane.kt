@@ -45,11 +45,15 @@ import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.PrintJobEntity
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
+import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.printing.PrinterProfile
 import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.printing.PrinterTransportType
 import com.freshstock.pos.ui.PairedBtDeviceUi
+import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
@@ -217,7 +221,7 @@ fun PrintersConfigSection(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     printJobs.take(12).forEach { job ->
                         Text(
-                            "${job.jobType} • ${job.status} (${job.attempts} tries)${job.lastError?.let { " — $it" } ?: ""}",
+                            "${job.jobType} • ${job.status} (${job.attempts} tries)${job.lastError?.let { " - $it" } ?: ""}",
                             style = MaterialTheme.typography.bodySmall,
                             color = FreshStockColors.TextSecondary
                         )
@@ -388,17 +392,22 @@ private fun PrinterProfileDialog(
 @Composable
 fun PortalConfigSection(
     deviceConfig: DeviceConfigEntity?,
+    subscriptionSnapshot: SubscriptionSnapshot,
     onPairPortal: (portalUrl: String, pairingCode: String) -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    onPingSubscription: () -> Unit,
+    onRedeemSubscriptionKey: (keyCode: String) -> Unit
 ) {
     var portalUrl by remember(deviceConfig) {
         mutableStateOf(
             deviceConfig?.apiBaseUrl?.takeIf { it.isNotBlank() && !it.contains("localhost:8072") }
-                ?: "https://primecuts.freshstock.co.zw"
+                ?: "https://freshstock.co.zw"
         )
     }
     var pairingCode by remember { mutableStateOf("PAIR01") }
+    var licenseKeyInput by remember { mutableStateOf("") }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val scrollState = rememberScrollState()
 
     Card(
@@ -428,6 +437,108 @@ fun PortalConfigSection(
             )
 
             if (deviceConfig != null) {
+                val (subBg, subFg, subLabel) = when (subscriptionSnapshot.status) {
+                    SubscriptionStatus.ACTIVE -> Triple(
+                        FreshStockColors.GreenSoft,
+                        FreshStockColors.GreenPrimary,
+                        "ACTIVE (${subscriptionSnapshot.daysRemaining}d left)"
+                    )
+                    SubscriptionStatus.GRACE -> Triple(
+                        FreshStockColors.WarningSoft,
+                        FreshStockColors.WarningAmber,
+                        "1-MO GRACE (${subscriptionSnapshot.graceDaysRemaining}d left)"
+                    )
+                    SubscriptionStatus.READ_ONLY -> Triple(
+                        FreshStockColors.ErrorSoft,
+                        FreshStockColors.ErrorRed,
+                        "READ-ONLY LOCKED"
+                    )
+                }
+
+                Surface(
+                    color = subBg,
+                    shape = ContinuousRoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, subFg.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Subscription & License Details",
+                                fontWeight = FontWeight.Bold,
+                                color = FreshStockColors.NavyDark
+                            )
+                            Surface(color = Color.White.copy(alpha = 0.85f), shape = ContinuousRoundedCornerShape(999.dp)) {
+                                Text(
+                                    subLabel,
+                                    color = subFg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            "Expires On: ${dayFmt.format(Date(subscriptionSnapshot.expiresAtMs))} • 1-Month Grace Ends: ${dayFmt.format(Date(subscriptionSnapshot.graceEndsAtMs))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FreshStockColors.NavyDark
+                        )
+                        val ownerInfo = listOfNotNull(
+                            deviceConfig.ownerName.takeIf { it.isNotBlank() },
+                            deviceConfig.ownerEmail.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ")
+                        if (ownerInfo.isNotBlank()) {
+                            Text(
+                                "Account Owner: $ownerInfo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FreshStockColors.TextSecondary
+                            )
+                        }
+                        val lastPing = deviceConfig.lastPortalPingAt?.let { fmt.format(Date(it)) } ?: "Pending first portal ping"
+                        Text(
+                            "Portal Provisioning: ${if (deviceConfig.portalRegistered) "Cloud Tenant Active" else "Pending Auto-Registration"} • Last Ping: $lastPing",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FreshStockColors.TextSecondary
+                        )
+                        if (subscriptionSnapshot.status == SubscriptionStatus.READ_ONLY) {
+                            Text(
+                                "POS writes (checkout, intake, adjustments) are locked until you ping Portal for a renewed date or redeem a token key below.",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FreshStockColors.ErrorRed
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = licenseKeyInput,
+                        onValueChange = { licenseKeyInput = it.uppercase() },
+                        label = { Text("Subscription Key (e.g. FS-XXXX-XXXX-XXXX)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = licenseKeyInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                        onClick = {
+                            onRedeemSubscriptionKey(licenseKeyInput)
+                            licenseKeyInput = ""
+                        }
+                    ) {
+                        Text("Activate Key")
+                    }
+                    OutlinedButton(onClick = onPingSubscription) {
+                        Text("Ping Portal")
+                    }
+                }
+
                 Surface(
                     color = FreshStockColors.SurfaceMuted,
                     shape = ContinuousRoundedCornerShape(14.dp),
@@ -659,42 +770,34 @@ fun LocalBackupPane(
     }
 
     restoreConfirmTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { restoreConfirmTarget = null },
-            title = { Text("Restore Local Backup?", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Restoring ${target.fileName} (${fmt.format(Date(target.createdAt))}) will replace the current offline database with this snapshot. You will need to reopen the app afterward."
-                )
+        FreshSweetConfirmDialog(
+            visible = true,
+            type = SweetAlertType.WARNING,
+            title = "Restore Local Backup?",
+            message = "Restoring ${target.fileName} (${fmt.format(Date(target.createdAt))}) will replace the current offline database with this snapshot. Reopen the app afterward.",
+            confirmText = "Restore Snapshot",
+            confirmColor = FreshStockColors.ErrorRed,
+            onConfirm = {
+                onRestoreSavedBackup(target)
+                restoreConfirmTarget = null
             },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.ErrorRed),
-                    onClick = {
-                        onRestoreSavedBackup(target)
-                        restoreConfirmTarget = null
-                    }
-                ) { Text("Restore Snapshot") }
-            },
-            dismissButton = { TextButton(onClick = { restoreConfirmTarget = null }) { Text("Cancel") } }
+            onDismiss = { restoreConfirmTarget = null }
         )
     }
 
     deleteConfirmTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteConfirmTarget = null },
-            title = { Text("Delete Backup Snapshot?", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
-            text = { Text("Delete ${target.fileName} from local app storage? Exported external copies are not affected.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.ErrorRed),
-                    onClick = {
-                        onDeleteSavedBackup(target)
-                        deleteConfirmTarget = null
-                    }
-                ) { Text("Delete") }
+        FreshSweetConfirmDialog(
+            visible = true,
+            type = SweetAlertType.WARNING,
+            title = "Delete Backup Snapshot?",
+            message = "Delete ${target.fileName} from local app storage? Exported external copies are not affected.",
+            confirmText = "Delete",
+            confirmColor = FreshStockColors.ErrorRed,
+            onConfirm = {
+                onDeleteSavedBackup(target)
+                deleteConfirmTarget = null
             },
-            dismissButton = { TextButton(onClick = { deleteConfirmTarget = null }) { Text("Cancel") } }
+            onDismiss = { deleteConfirmTarget = null }
         )
     }
 }

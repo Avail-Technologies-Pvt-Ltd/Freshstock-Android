@@ -15,8 +15,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -24,14 +26,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +53,7 @@ import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.MassUnitEntity
 import com.freshstock.pos.data.local.entity.PrintJobEntity
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
 import com.freshstock.pos.preferences.AppFontSize
 import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.printing.PrinterProfile
@@ -58,17 +62,14 @@ import com.freshstock.pos.ui.PairedBtDeviceUi
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 
-private enum class SettingsSection(val title: String) {
+private enum class SettingsTab(val title: String) {
+    COMPANY("Company Details"),
     PREFERENCES("Preferences"),
-    CONFIG("Configuration"),
+    CURRENCIES("Currencies"),
+    UNITS("Mass Units"),
+    PRINTERS("Printers"),
+    PORTAL("Portal & License"),
     LOCAL_BACKUP("Local Backup")
-}
-
-private enum class ConfigSubTab(val title: String) {
-    CURRENCIES("Currencies & Default"),
-    UNITS("Units & Default"),
-    PRINTERS("Printers & Default"),
-    PORTAL("Portal")
 }
 
 @Composable
@@ -76,6 +77,7 @@ fun SettingsHubPane(
     currencies: List<CurrencyEntity>,
     massUnits: List<MassUnitEntity>,
     deviceConfig: DeviceConfigEntity?,
+    subscriptionSnapshot: SubscriptionSnapshot,
     backups: List<LocalBackupEntity>,
     printJobs: List<PrintJobEntity>,
     printerSettings: PrinterSettings,
@@ -83,6 +85,15 @@ fun SettingsHubPane(
     appPreferences: AppPreferences,
     pairedBtDevices: List<PairedBtDeviceUi>,
     onSavePreferences: (AppPreferences) -> Unit,
+    onSaveCompanyDetails: (
+        companyName: String,
+        branchName: String,
+        branchCode: String,
+        branchAddress: String,
+        phone: String,
+        taxNumber: String,
+        receiptFooter: String
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
     onSetDefaultCurrency: (code: String) -> Unit,
     onSaveCurrency: (code: String, name: String, symbol: String, ratePerUsd: Double, isActive: Boolean) -> Unit,
     onSaveMassUnit: (code: String, label: String, gramsPerUnit: Double, isDefaultPos: Boolean, isActive: Boolean) -> Unit,
@@ -99,92 +110,86 @@ fun SettingsHubPane(
     onTestPrint: () -> Unit,
     onFlushPrintQueue: () -> Unit,
     onPairPortal: (portalUrl: String, pairingCode: String) -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    onPingSubscription: () -> Unit,
+    onRedeemSubscriptionKey: (keyCode: String) -> Unit
 ) {
-    var activeSection by remember { mutableStateOf(SettingsSection.PREFERENCES) }
-    var activeConfigTab by remember { mutableStateOf(ConfigSubTab.CURRENCIES) }
+    var activeTab by remember { mutableStateOf(SettingsTab.COMPANY) }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Level 1: Preferences | Configuration | Local Backup
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingsSection.entries.forEach { section ->
-                FilterChip(
-                    selected = activeSection == section,
-                    onClick = { activeSection = section },
-                    label = { Text(section.title, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = FreshStockColors.NavyDark,
-                        selectedLabelColor = Color.White
-                    )
-                )
-            }
-        }
-
-        // Level 2 inside Configuration: Currencies & Default | Units & Default | Printers & Default | Portal
-        if (activeSection == SettingsSection.CONFIG) {
-            Surface(
-                color = FreshStockColors.GlassSurface,
-                shape = ContinuousRoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
-                modifier = Modifier.fillMaxWidth()
+        // Unified attached Tabs bar replacing detached sub-setting buttons
+        Surface(
+            color = Color.White,
+            shape = ContinuousRoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            ScrollableTabRow(
+                selectedTabIndex = activeTab.ordinal,
+                containerColor = Color.White,
+                contentColor = FreshStockColors.NavyDark,
+                edgePadding = 8.dp
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Config:",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = FreshStockColors.TextSecondary
+                SettingsTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    Tab(
+                        selected = selected,
+                        onClick = { activeTab = tab },
+                        selectedContentColor = FreshStockColors.GreenPrimary,
+                        unselectedContentColor = FreshStockColors.TextSecondary,
+                        text = {
+                            Text(
+                                text = tab.title,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
-                    ConfigSubTab.entries.forEach { tab ->
-                        FilterChip(
-                            selected = activeConfigTab == tab,
-                            onClick = { activeConfigTab = tab },
-                            label = { Text(tab.title, maxLines = 1, softWrap = false) }
-                        )
-                    }
                 }
             }
         }
 
-        when (activeSection) {
-            SettingsSection.PREFERENCES -> PreferencesSettingsSection(
+        when (activeTab) {
+            SettingsTab.COMPANY -> CompanyDetailsSection(
+                deviceConfig = deviceConfig,
+                onSaveCompanyDetails = onSaveCompanyDetails
+            )
+            SettingsTab.PREFERENCES -> PreferencesSettingsSection(
                 preferences = appPreferences,
                 onSavePreferences = onSavePreferences
             )
-            SettingsSection.CONFIG -> when (activeConfigTab) {
-                ConfigSubTab.CURRENCIES -> CurrenciesManagerSection(
-                    currencies = currencies,
-                    defaultCurrencyCode = appPreferences.defaultCurrencyCode,
-                    onSetDefaultCurrency = onSetDefaultCurrency,
-                    onSaveCurrency = onSaveCurrency
-                )
-                ConfigSubTab.UNITS -> MassUnitsManagerSection(
-                    massUnits = massUnits,
-                    onSaveMassUnit = onSaveMassUnit
-                )
-                ConfigSubTab.PRINTERS -> PrintersConfigSection(
-                    printerProfiles = printerProfiles,
-                    printerSettings = printerSettings,
-                    printJobs = printJobs,
-                    pairedBtDevices = pairedBtDevices,
-                    onSavePrinterProfile = onSavePrinterProfile,
-                    onSetDefaultPrinter = onSetDefaultPrinter,
-                    onDeletePrinterProfile = onDeletePrinterProfile,
-                    onRefreshBtDevices = onRefreshBtDevices,
-                    onTestPrint = onTestPrint,
-                    onFlushPrintQueue = onFlushPrintQueue
-                )
-                ConfigSubTab.PORTAL -> PortalConfigSection(
-                    deviceConfig = deviceConfig,
-                    onPairPortal = onPairPortal,
-                    onSyncNow = onSyncNow
-                )
-            }
-            SettingsSection.LOCAL_BACKUP -> LocalBackupPane(
+            SettingsTab.CURRENCIES -> CurrenciesManagerSection(
+                currencies = currencies,
+                defaultCurrencyCode = appPreferences.defaultCurrencyCode,
+                onSetDefaultCurrency = onSetDefaultCurrency,
+                onSaveCurrency = onSaveCurrency
+            )
+            SettingsTab.UNITS -> MassUnitsManagerSection(
+                massUnits = massUnits,
+                onSaveMassUnit = onSaveMassUnit
+            )
+            SettingsTab.PRINTERS -> PrintersConfigSection(
+                printerProfiles = printerProfiles,
+                printerSettings = printerSettings,
+                printJobs = printJobs,
+                pairedBtDevices = pairedBtDevices,
+                onSavePrinterProfile = onSavePrinterProfile,
+                onSetDefaultPrinter = onSetDefaultPrinter,
+                onDeletePrinterProfile = onDeletePrinterProfile,
+                onRefreshBtDevices = onRefreshBtDevices,
+                onTestPrint = onTestPrint,
+                onFlushPrintQueue = onFlushPrintQueue
+            )
+            SettingsTab.PORTAL -> PortalConfigSection(
+                deviceConfig = deviceConfig,
+                subscriptionSnapshot = subscriptionSnapshot,
+                onPairPortal = onPairPortal,
+                onSyncNow = onSyncNow,
+                onPingSubscription = onPingSubscription,
+                onRedeemSubscriptionKey = onRedeemSubscriptionKey
+            )
+            SettingsTab.LOCAL_BACKUP -> LocalBackupPane(
                 backups = backups,
                 appPreferences = appPreferences,
                 onSavePreferences = onSavePreferences,
@@ -195,6 +200,149 @@ fun SettingsHubPane(
                 onExportSavedBackup = onExportSavedBackup,
                 onDeleteSavedBackup = onDeleteSavedBackup
             )
+        }
+    }
+}
+
+@Composable
+private fun CompanyDetailsSection(
+    deviceConfig: DeviceConfigEntity?,
+    onSaveCompanyDetails: (
+        companyName: String,
+        branchName: String,
+        branchCode: String,
+        branchAddress: String,
+        phone: String,
+        taxNumber: String,
+        receiptFooter: String
+    ) -> Unit
+) {
+    var companyName by remember(deviceConfig) { mutableStateOf(deviceConfig?.companyName ?: "") }
+    var branchName by remember(deviceConfig) { mutableStateOf(deviceConfig?.branchName ?: "") }
+    var branchCode by remember(deviceConfig) { mutableStateOf(deviceConfig?.branchCode ?: "") }
+    var branchAddress by remember(deviceConfig) { mutableStateOf(deviceConfig?.branchAddress ?: "") }
+    var phone by remember(deviceConfig) { mutableStateOf(deviceConfig?.phone ?: "") }
+    var taxNumber by remember(deviceConfig) { mutableStateOf(deviceConfig?.taxNumber ?: "") }
+    var receiptFooter by remember(deviceConfig) { mutableStateOf(deviceConfig?.receiptFooter ?: "Thank you for your business!") }
+    val scrollState = rememberScrollState()
+
+    Card(
+        shape = ContinuousRoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
+        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawVerticalScrollbar(scrollState)
+                .verticalScroll(scrollState)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Business, contentDescription = null, tint = FreshStockColors.NavyDark)
+                    Column {
+                        Text("Company & Branch Details", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                        Text("Shown on POS Login, thermal receipts, and Day-End summary printouts.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                    }
+                }
+                Button(
+                    enabled = companyName.isNotBlank() && branchName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                    onClick = {
+                        onSaveCompanyDetails(
+                            companyName,
+                            branchName,
+                            branchCode,
+                            branchAddress,
+                            phone,
+                            taxNumber,
+                            receiptFooter
+                        )
+                    }
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null)
+                    Text("Save Company Details", maxLines = 1, softWrap = false)
+                }
+            }
+
+            HorizontalDivider(color = FreshStockColors.BorderLight)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = companyName,
+                    onValueChange = { companyName = it },
+                    label = { Text("Company / Butchery Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.3f)
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("Business Phone (Receipts)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = branchName,
+                    onValueChange = { branchName = it },
+                    label = { Text("Branch Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.3f)
+                )
+                OutlinedTextField(
+                    value = branchCode,
+                    onValueChange = { branchCode = it.uppercase() },
+                    label = { Text("Branch Code") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.6f)
+                )
+                OutlinedTextField(
+                    value = taxNumber,
+                    onValueChange = { taxNumber = it },
+                    label = { Text("Tax / VAT #") },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+
+            OutlinedTextField(
+                value = branchAddress,
+                onValueChange = { branchAddress = it },
+                label = { Text("Branch Physical Address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = receiptFooter,
+                onValueChange = { receiptFooter = it },
+                label = { Text("Thermal Receipt Footer Message") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Surface(
+                color = FreshStockColors.SurfaceMuted,
+                shape = ContinuousRoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Owner Portal & Terminal Metadata", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                    Text("Owner: ${deviceConfig?.ownerName?.ifBlank { "-" } ?: "-"}  |  Portal Email: ${deviceConfig?.ownerEmail?.ifBlank { "-" } ?: "-"}", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                    Text("Terminal: ${deviceConfig?.terminalCode ?: "T01"}  |  Portal URL: ${deviceConfig?.apiBaseUrl ?: "https://freshstock.co.zw"}", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                }
+            }
         }
     }
 }
@@ -253,7 +401,7 @@ private fun PreferencesSettingsSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.TextFields, contentDescription = null, tint = FreshStockColors.NavyDark)
                     Text(
-                        "App Font Size (${preferences.fontSize.label} — ${(preferences.fontSize.scale * 100).toInt()}%)",
+                        "App Font Size (${preferences.fontSize.label} - ${(preferences.fontSize.scale * 100).toInt()}%)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FreshStockColors.NavyDark
@@ -310,7 +458,7 @@ private fun PreferencesSettingsSection(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Live Typography Preview", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
-                        Text("Beef T-Bone Steak — USD 11.50 / KG", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                        Text("Beef T-Bone Steak - USD 11.50 / KG", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                         Text("2.500 KGS • Highland Abattoir • Active FIFO batch ready at counter.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                     }
                 }
@@ -347,6 +495,34 @@ private fun PreferencesSettingsSection(
                             checked = preferences.showMultiCurrencyOnPos,
                             onCheckedChange = { onSavePreferences(preferences.copy(showMultiCurrencyOnPos = it)) }
                         )
+                    }
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
+                    // Expiry Warning Days Window Setting
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = FreshStockColors.WarningAmber)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Batch Expiry Warning Window: ${preferences.expiryWarningDays} days",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FreshStockColors.NavyDark
+                                )
+                                Text(
+                                    "Batches expiring within this many days trigger Dashboard Alerts & Batches warnings (1 to 90 days).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FreshStockColors.TextSecondary
+                                )
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(3, 5, 7, 14, 30, 60).forEach { days ->
+                                FilterChip(
+                                    selected = preferences.expiryWarningDays == days,
+                                    onClick = { onSavePreferences(preferences.copy(expiryWarningDays = days)) },
+                                    label = { Text("$days Days") }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -411,7 +587,7 @@ private fun CurrenciesManagerSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Default POS Currency: ${defaultCur.code} (${defaultCur.symbol}) — ${defaultCur.name}", fontWeight = FontWeight.Bold, color = FreshStockColors.GreenOnSoft)
+                            Text("Default POS Currency: ${defaultCur.code} (${defaultCur.symbol}) - ${defaultCur.name}", fontWeight = FontWeight.Bold, color = FreshStockColors.GreenOnSoft)
                             Text("POS Counter defaults to ${defaultCur.code} at 1.00 USD = ${defaultCur.ratePerUsd} ${defaultCur.code}", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.GreenOnSoft)
                         }
                     }
@@ -435,7 +611,7 @@ private fun CurrenciesManagerSection(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${cur.code} (${cur.symbol}) — ${cur.name}", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                    Text("${cur.code} (${cur.symbol}) - ${cur.name}", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                     if (cur.isBase) {
                                         Surface(color = Color(0xFFE0E7FF), shape = ContinuousRoundedCornerShape(6.dp)) {
                                             Text("BASE", color = FreshStockColors.NavyDark, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
@@ -613,7 +789,7 @@ private fun MassUnitsManagerSection(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text("Default POS Unit: ${defaultUnit.code} — ${defaultUnit.label}", fontWeight = FontWeight.Bold, color = FreshStockColors.GreenOnSoft)
+                        Text("Default POS Unit: ${defaultUnit.code} - ${defaultUnit.label}", fontWeight = FontWeight.Bold, color = FreshStockColors.GreenOnSoft)
                         Text("1 ${defaultUnit.code} = ${defaultUnit.gramsPerUnit} g (${defaultUnit.gramsPerUnit / 1000.0} kg)", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.GreenOnSoft)
                     }
                 }
@@ -635,7 +811,7 @@ private fun MassUnitsManagerSection(
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${unit.code} — ${unit.label}", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                    Text("${unit.code} - ${unit.label}", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                     if (unit.isDefaultPos) {
                                         Surface(color = FreshStockColors.GreenSoft, shape = ContinuousRoundedCornerShape(6.dp)) {
                                             Text("POS DEFAULT", color = FreshStockColors.GreenOnSoft, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))

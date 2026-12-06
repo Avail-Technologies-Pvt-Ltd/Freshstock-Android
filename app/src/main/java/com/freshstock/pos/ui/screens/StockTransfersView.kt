@@ -424,7 +424,7 @@ fun ConfirmTransferDeliveryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Confirm Delivery — ${transfer.reference}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+        title = { Text("Confirm Delivery - ${transfer.reference}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items.forEach { item ->

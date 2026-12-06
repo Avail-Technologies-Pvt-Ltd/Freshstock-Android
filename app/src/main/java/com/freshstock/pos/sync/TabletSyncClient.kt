@@ -5,6 +5,7 @@ import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.data.local.entity.UserEntity
+import com.freshstock.pos.domain.subscription.SubscriptionPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -18,6 +19,35 @@ data class PairingResult(
     val branchCode: String,
     val branchName: String,
     val terminalCode: String
+)
+
+data class PosRegistrationRequest(
+    val companyName: String,
+    val ownerName: String,
+    val email: String,
+    val username: String,
+    val password: String,
+    val branchName: String,
+    val branchCode: String,
+    val currencyCode: String,
+    val phone: String = "",
+    val taxNumber: String = "",
+    val branchAddress: String = "",
+    val receiptFooter: String = "Thank you for your business!",
+    val ownerFirstName: String = "",
+    val ownerLastName: String = ""
+)
+
+data class SubscriptionSyncResult(
+    val status: String,
+    val isReadOnly: Boolean,
+    val subscriptionEndsAtMs: Long,
+    val graceEndsAtMs: Long,
+    val gracePeriodDays: Int,
+    val daysRemaining: Int,
+    val graceDaysRemaining: Int,
+    val appliedDays: Int = 0,
+    val planLabel: String = ""
 )
 
 @Singleton
@@ -57,19 +87,172 @@ class TabletSyncClient @Inject constructor(
                     lastSummarySyncAt = existing?.lastSummarySyncAt,
                     lastCatalogSyncAt = existing?.lastCatalogSyncAt,
                     apiBaseUrl = cleanBase,
-                    deviceToken = json.getString("deviceToken")
+                    deviceToken = json.getString("deviceToken"),
+                    ownerName = existing?.ownerName ?: "",
+                    ownerEmail = existing?.ownerEmail ?: "",
+                    phone = existing?.phone ?: "",
+                    taxNumber = existing?.taxNumber ?: "",
+                    subscriptionEndsAt = existing?.subscriptionEndsAt ?: 0L,
+                    gracePeriodDays = existing?.gracePeriodDays ?: SubscriptionPolicy.DEFAULT_GRACE_DAYS,
+                    lastPortalPingAt = System.currentTimeMillis(),
+                    portalRegistered = true
                 )
-                reportsDao.saveDeviceConfig(updated)
+                val withSub = mergeSubscriptionSnapshot(updated, json.optJSONObject("subscription"))
+                reportsDao.saveDeviceConfig(withSub)
                 pullCatalogDelta().getOrThrow()
 
                 PairingResult(
-                    companyName = updated.companyName,
-                    branchCode = updated.branchCode,
-                    branchName = updated.branchName,
-                    terminalCode = updated.terminalCode
+                    companyName = withSub.companyName,
+                    branchCode = withSub.branchCode,
+                    branchName = withSub.branchName,
+                    terminalCode = withSub.terminalCode
                 )
             }
         }
+
+    /**
+     * Automatically provisions a new isolated tenant + initial branch/terminal on the Portal
+     * during first-time POS setup, starting the 30-day starter subscription.
+     */
+    suspend fun registerPosTenant(portalBaseUrl: String, req: PosRegistrationRequest): Result<PairingResult> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanBase = portalBaseUrl.trim().trimEnd('/')
+                val existing = reportsDao.getDeviceConfig()
+                val body = JSONObject()
+                    .put("companyName", req.companyName.trim())
+                    .put("ownerName", req.ownerName.trim())
+                    .put("ownerFirstName", req.ownerFirstName.trim())
+                    .put("ownerLastName", req.ownerLastName.trim())
+                    .put("email", req.email.trim())
+                    .put("username", req.username.trim())
+                    .put("password", req.password)
+                    .put("branchName", req.branchName.trim())
+                    .put("branchCode", req.branchCode.trim().uppercase())
+                    .put("currencyCode", req.currencyCode.trim().uppercase())
+                    .put("phone", req.phone.trim())
+                    .put("taxNumber", req.taxNumber.trim())
+                    .put("branchAddress", req.branchAddress.trim())
+                    .put("receiptFooter", req.receiptFooter.trim())
+                    .put("terminalCode", existing?.terminalCode ?: "T01")
+                    .put("deviceName", "${req.branchName.trim()} Counter")
+                    .toString()
+
+                val resText = executeHttp("POST", "$cleanBase/api/public/register-pos/", null, body)
+                val json = JSONObject(resText)
+                val returnedPortal = json.optString("portalUrl", "").trim().trimEnd('/')
+                val isIpOrLocal = cleanBase.contains("10.0.2.2") || Regex("""\d+\.\d+\.\d+\.\d+""").containsMatchIn(cleanBase)
+                val resolvedBase = if (!isIpOrLocal && returnedPortal.isNotBlank()) returnedPortal else cleanBase
+                val now = System.currentTimeMillis()
+
+                val baseConfig = DeviceConfigEntity(
+                    id = 1,
+                    companyId = json.getString("companyId"),
+                    companyName = json.getString("companyName"),
+                    branchId = json.getString("branchId"),
+                    branchCode = json.getString("branchCode"),
+                    branchName = json.getString("branchName"),
+                    terminalId = json.getString("terminalId"),
+                    terminalCode = json.getString("terminalCode"),
+                    currencyCode = json.optString("currencyCode", req.currencyCode),
+                    receiptFooter = req.receiptFooter.trim().ifBlank { existing?.receiptFooter ?: "Thank you for your business!" },
+                    printerWidthMm = existing?.printerWidthMm ?: 58,
+                    nextReceiptSeq = existing?.nextReceiptSeq ?: 1L,
+                    nextBatchSeq = existing?.nextBatchSeq ?: 1L,
+                    lastSummarySyncAt = existing?.lastSummarySyncAt,
+                    lastCatalogSyncAt = existing?.lastCatalogSyncAt,
+                    apiBaseUrl = resolvedBase,
+                    deviceToken = json.getString("deviceToken"),
+                    ownerName = req.ownerName.trim(),
+                    ownerEmail = req.email.trim(),
+                    phone = req.phone.trim(),
+                    taxNumber = req.taxNumber.trim(),
+                    branchAddress = req.branchAddress.trim(),
+                    subscriptionEndsAt = existing?.subscriptionEndsAt ?: (now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS),
+                    gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS,
+                    lastPortalPingAt = now,
+                    portalRegistered = true
+                )
+                val savedConfig = mergeSubscriptionSnapshot(baseConfig, json.optJSONObject("subscription"))
+                reportsDao.saveDeviceConfig(savedConfig)
+
+                PairingResult(
+                    companyName = savedConfig.companyName,
+                    branchCode = savedConfig.branchCode,
+                    branchName = savedConfig.branchName,
+                    terminalCode = savedConfig.terminalCode
+                )
+            }
+        }
+
+    /**
+     * Retries initial Portal tenant provisioning if the POS was set up while offline.
+     */
+    suspend fun ensureRegisteredIfPending() {
+        val cfg = reportsDao.getDeviceConfig() ?: return
+        if (cfg.portalRegistered || cfg.ownerEmail.isBlank() || cfg.apiBaseUrl.isBlank()) return
+        val owner = catalogDao.getAllUsersOnce().firstOrNull { it.role == "OWNER" } ?: return
+        registerPosTenant(
+            portalBaseUrl = cfg.apiBaseUrl,
+            req = PosRegistrationRequest(
+                companyName = cfg.companyName,
+                ownerName = cfg.ownerName.ifBlank { owner.fullName },
+                email = cfg.ownerEmail,
+                username = owner.username.ifBlank { cfg.ownerEmail },
+                password = owner.pinHash.ifBlank { "1234" },
+                branchName = cfg.branchName,
+                branchCode = cfg.branchCode,
+                currencyCode = cfg.currencyCode,
+                phone = cfg.phone,
+                taxNumber = cfg.taxNumber
+            )
+        )
+    }
+
+    /**
+     * Pings Portal to refresh subscription expiration date & grace period configuration.
+     */
+    suspend fun pingSubscription(): Result<SubscriptionSyncResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureRegisteredIfPending()
+            val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
+            if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+                error("Connect tablet to portal first")
+            }
+            val url = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/subscription"
+            val resText = executeHttp("GET", url, config.deviceToken, null)
+            val json = JSONObject(resText)
+            val subJson = json.optJSONObject("subscription") ?: error("Missing subscription payload")
+            val updated = mergeSubscriptionSnapshot(config, subJson)
+            reportsDao.saveDeviceConfig(updated)
+            parseSubscriptionResult(subJson)
+        }
+    }
+
+    /**
+     * Redeems a monthly/annual/custom subscription key issued from the Portal Admin console.
+     */
+    suspend fun redeemSubscriptionKey(keyCode: String): Result<SubscriptionSyncResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureRegisteredIfPending()
+            val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
+            if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+                error("Connect tablet to portal first")
+            }
+            val url = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/subscription/redeem"
+            val body = JSONObject().put("keyCode", keyCode.trim().uppercase()).toString()
+            val resText = executeHttp("POST", url, config.deviceToken, body)
+            val json = JSONObject(resText)
+            val subJson = json.optJSONObject("subscription") ?: error("Missing subscription payload")
+            val updated = mergeSubscriptionSnapshot(config, subJson)
+            reportsDao.saveDeviceConfig(updated)
+            parseSubscriptionResult(
+                subJson = subJson,
+                appliedDays = json.optInt("appliedDays", 0),
+                planLabel = json.optString("planLabel", "")
+            )
+        }
+    }
 
     /**
      * Pulls updated categories, products (with descriptions & KG-first UoM), and staff PINs from portal.
@@ -161,10 +344,41 @@ class TabletSyncClient @Inject constructor(
             if (users.isNotEmpty()) catalogDao.upsertUsers(users)
 
             val serverMs = json.optLong("serverTimeMs", System.currentTimeMillis())
-            reportsDao.saveDeviceConfig(config.copy(lastCatalogSyncAt = serverMs))
+            val nextCfg = mergeSubscriptionSnapshot(
+                config.copy(lastCatalogSyncAt = serverMs),
+                json.optJSONObject("subscription")
+            )
+            reportsDao.saveDeviceConfig(nextCfg)
             products.size + categories.size
         }
     }
+
+    private fun mergeSubscriptionSnapshot(config: DeviceConfigEntity, subJson: JSONObject?): DeviceConfigEntity {
+        if (subJson == null) return config
+        val endsAtMs = subJson.optLong("subscriptionEndsAtMs", config.subscriptionEndsAt)
+        val graceDays = subJson.optInt("gracePeriodDays", config.gracePeriodDays).coerceAtLeast(1)
+        return config.copy(
+            subscriptionEndsAt = if (endsAtMs > 0L) endsAtMs else config.subscriptionEndsAt,
+            gracePeriodDays = graceDays,
+            lastPortalPingAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun parseSubscriptionResult(
+        subJson: JSONObject,
+        appliedDays: Int = 0,
+        planLabel: String = ""
+    ): SubscriptionSyncResult = SubscriptionSyncResult(
+        status = subJson.optString("status", "ACTIVE"),
+        isReadOnly = subJson.optBoolean("isReadOnly", false),
+        subscriptionEndsAtMs = subJson.optLong("subscriptionEndsAtMs", 0L),
+        graceEndsAtMs = subJson.optLong("graceEndsAtMs", 0L),
+        gracePeriodDays = subJson.optInt("gracePeriodDays", SubscriptionPolicy.DEFAULT_GRACE_DAYS),
+        daysRemaining = subJson.optInt("daysRemaining", 0),
+        graceDaysRemaining = subJson.optInt("graceDaysRemaining", 0),
+        appliedDays = appliedDays,
+        planLabel = planLabel
+    )
 
     private fun executeHttp(method: String, urlStr: String, token: String?, body: String?): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {

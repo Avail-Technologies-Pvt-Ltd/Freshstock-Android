@@ -81,6 +81,7 @@ fun BatchesManagementPane(
     returnReasons: List<ReturnReasonEntity>,
     returnsOut: List<ReturnOutEntity>,
     currencyCode: String,
+    expiryWarningDays: Int = 7,
     onMarkBatchExpired: (batchId: String) -> Unit,
     onRecordBatchAdjustment: (batchId: String, isIncrease: Boolean, qtyMilli: Long, reasonId: String?, reasonName: String, notes: String) -> Unit,
     onRecordReturnOut: (batchId: String, qtyMilli: Long, supplierId: String?, reasonId: String?, reasonName: String, createSupplierCredit: Boolean, notes: String) -> Unit,
@@ -96,13 +97,13 @@ fun BatchesManagementPane(
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
     val dayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val now = System.currentTimeMillis()
-    val sevenDaysMs = 7L * 86_400_000L
+    val warningWindowMs = expiryWarningDays.coerceIn(1, 90).toLong() * 86_400_000L
 
-    val filtered = remember(batches, statusFilter, searchQuery, productMap) {
+    val filtered = remember(batches, statusFilter, searchQuery, productMap, warningWindowMs) {
         batches.filter { b ->
             val stOk = when (statusFilter) {
                 "ALL" -> true
-                "EXPIRING" -> b.status == "ACTIVE" && b.expiryDate != null && (b.expiryDate - now) <= sevenDaysMs
+                "EXPIRING" -> b.status == "ACTIVE" && b.expiryDate != null && (b.expiryDate - now) <= warningWindowMs
                 else -> b.status.equals(statusFilter, ignoreCase = true)
             }
             val prodName = productMap[b.productId]?.name ?: ""
@@ -141,7 +142,7 @@ fun BatchesManagementPane(
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "ACTIVE" to "Active",
-                            "EXPIRING" to "Expiring <= 7d",
+                            "EXPIRING" to "Expiring <= ${expiryWarningDays}d",
                             "DEPLETED" to "Depleted",
                             "EXPIRED" to "Expired",
                             "ALL" to "All"
@@ -345,7 +346,7 @@ fun BatchesManagementPane(
 
         AlertDialog(
             onDismissRequest = { returnBatchTarget = null },
-            title = { Text("Return Batch to Supplier — ${batch.batchCode}", color = FreshStockColors.ErrorRed, fontWeight = FontWeight.Bold) },
+            title = { Text("Return Batch to Supplier - ${batch.batchCode}", color = FreshStockColors.ErrorRed, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${prod?.name ?: batch.productId} • Avail: ${UomConverter.formatBaseQty(batch.remainingBaseQty, uom)}", style = MaterialTheme.typography.bodySmall)
@@ -407,7 +408,7 @@ fun BatchesManagementPane(
 
         AlertDialog(
             onDismissRequest = { inspectBatchTarget = null },
-            title = { Text("Batch Lot Traceability — ${batch.batchCode}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Batch Lot Traceability - ${batch.batchCode}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Cut: ${prod?.name ?: batch.productId} • Status: ${batch.status}", fontWeight = FontWeight.SemiBold)
@@ -420,13 +421,13 @@ fun BatchesManagementPane(
                     Text("Adjustments (${adjs.size}):", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                     if (adjs.isEmpty()) Text("None.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                     adjs.forEach { a ->
-                        Text("• ${a.adjustmentType} ${UomConverter.formatBaseQty(a.qtyDeltaMilli, uom)} — ${a.reasonName}${if (a.isReversed) " [REVERSED]" else ""}", style = MaterialTheme.typography.bodySmall)
+                        Text("• ${a.adjustmentType} ${UomConverter.formatBaseQty(a.qtyDeltaMilli, uom)} - ${a.reasonName}${if (a.isReversed) " [REVERSED]" else ""}", style = MaterialTheme.typography.bodySmall)
                     }
                     HorizontalDivider()
                     Text("Returns Out (${rets.size}):", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                     if (rets.isEmpty()) Text("None.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                     rets.forEach { r ->
-                        Text("• -${UomConverter.formatBaseQty(r.qtyMilli, uom)} — ${r.reasonName}", style = MaterialTheme.typography.bodySmall)
+                        Text("• -${UomConverter.formatBaseQty(r.qtyMilli, uom)} - ${r.reasonName}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },

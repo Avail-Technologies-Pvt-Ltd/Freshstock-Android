@@ -41,6 +41,7 @@ class SummarySyncWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        tabletSyncClient.ensureRegisteredIfPending()
         val config = reportsDao.getDeviceConfig() ?: return@withContext Result.success()
         if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
             return@withContext Result.success()
@@ -69,22 +70,32 @@ class SummarySyncWorker @AssistedInject constructor(
             val categoryRows = reportsDao.getCategoryBreakdownInRange(dayStart, dayEnd)
             val categoryArray = JSONArray().apply {
                 categoryRows.forEach { row ->
+                    val catProfit = row.salesCents - row.fifoCostCents
                     put(
                         JSONObject()
                             .put("category", row.categoryName)
                             .put("uom", row.baseUom)
                             .put("qtyBaseMilli", row.qtyBaseMilli)
                             .put("salesCents", row.salesCents)
+                            .put("costCents", row.fifoCostCents)
+                            .put("profitCents", catProfit)
                     )
                 }
             }
+
+            val shrinkage = reportsDao.getShrinkageLossInRange(dayStart, dayEnd)
+            val shrinkageLoss = shrinkage.netShrinkageCostCents
+            val customerReturns = reportsDao.getCustomerReturnsInRange(dayStart, dayEnd).returnCents
 
             val grossSales = completed.sumOf { it.subtotalCents }
             val discounts = completed.sumOf { it.discountCents }
             val tax = completed.sumOf { it.taxCents }
             val netSales = completed.sumOf { it.totalCents }
             val fifoCogs = completed.sumOf { it.totalFifoCostCents }
+            val grossProfit = netSales - customerReturns - fifoCogs
+            val netProfit = grossProfit - shrinkageLoss
 
+            val baseUrl = config.apiBaseUrl.trimEnd('/')
             val summaryBody = JSONObject().put(
                 "summaries",
                 JSONArray().put(
@@ -98,17 +109,71 @@ class SummarySyncWorker @AssistedInject constructor(
                         .put("taxCents", tax)
                         .put("netSalesCents", netSales)
                         .put("fifoCogsCents", fifoCogs)
-                        .put("grossProfitCents", netSales - fifoCogs)
+                        .put("grossProfitCents", grossProfit)
+                        .put("shrinkageLossCents", shrinkageLoss)
+                        .put("customerReturnsCents", customerReturns)
+                        .put("netProfitCents", netProfit)
                         .put("paymentBreakdown", paymentJson)
                         .put("categoryBreakdown", categoryArray)
                 )
             )
 
             postJson(
-                url = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/summaries",
+                url = "$baseUrl/api/v1/sync/summaries",
                 token = config.deviceToken,
                 body = summaryBody.toString()
             )
+
+            val syncSales = reportsDao.getSyncSalesInRange(dayStart, dayEnd)
+            if (syncSales.isNotEmpty()) {
+                val txArray = JSONArray().apply {
+                    syncSales.forEach { tx ->
+                        put(
+                            JSONObject()
+                                .put("id", tx.id)
+                                .put("receiptNumber", tx.receiptNumber)
+                                .put("cashierName", tx.cashierName)
+                                .put("paymentMethod", tx.paymentSummary)
+                                .put("subtotalCents", tx.subtotalCents)
+                                .put("discountCents", tx.discountCents)
+                                .put("taxCents", tx.taxCents)
+                                .put("totalCents", tx.totalCents)
+                                .put("batchCostCents", tx.batchCostCents)
+                                .put("profitCents", tx.totalCents - tx.batchCostCents)
+                                .put("status", tx.status)
+                                .put("soldAt", tx.soldAt)
+                        )
+                    }
+                }
+                postJson(
+                    url = "$baseUrl/api/v1/sync/transactions",
+                    token = config.deviceToken,
+                    body = JSONObject().put("transactions", txArray).toString()
+                )
+            }
+
+            val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val syncExpenses = reportsDao.getSyncExpensesInRange(dayStart, dayEnd)
+            if (syncExpenses.isNotEmpty()) {
+                val expArray = JSONArray().apply {
+                    syncExpenses.forEach { exp ->
+                        put(
+                            JSONObject()
+                                .put("id", exp.id)
+                                .put("item", exp.item)
+                                .put("category", exp.category)
+                                .put("amountCents", exp.amountCents)
+                                .put("expenseDate", dateFmt.format(Date(exp.expenseDate)))
+                                .put("recordedAt", exp.expenseDate)
+                        )
+                    }
+                }
+                postJson(
+                    url = "$baseUrl/api/v1/sync/expenses",
+                    token = config.deviceToken,
+                    body = JSONObject().put("expenses", expArray).toString()
+                )
+            }
 
             // Upload current stock levels + FIFO batch cost & retail values
             val valuations = reportsDao.getBranchStockValuations(config.branchId)

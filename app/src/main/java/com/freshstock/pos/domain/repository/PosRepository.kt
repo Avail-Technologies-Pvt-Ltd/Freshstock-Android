@@ -3,12 +3,16 @@ package com.freshstock.pos.domain.repository
 import androidx.room.withTransaction
 import com.freshstock.pos.data.local.FreshStockDatabase
 import com.freshstock.pos.data.local.entity.AdjustmentReasonEntity
+import com.freshstock.pos.data.local.entity.AlertDismissalEntity
 import com.freshstock.pos.data.local.entity.BatchAdjustmentEntity
 import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.CreditNoteEntity
 import com.freshstock.pos.data.local.entity.CreditNoteItemEntity
 import com.freshstock.pos.data.local.entity.CurrencyEntity
 import com.freshstock.pos.data.local.entity.DepartmentEntity
+import com.freshstock.pos.data.local.entity.ExpenseCategoryEntity
+import com.freshstock.pos.data.local.entity.ExpenseEntity
+import com.freshstock.pos.data.local.entity.ExpensePaymentEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.MassUnitEntity
 import com.freshstock.pos.data.local.entity.PaymentEntity
@@ -29,6 +33,8 @@ import com.freshstock.pos.data.local.entity.SupplierPaymentEntity
 import com.freshstock.pos.domain.fifo.CurrencyConverter
 import com.freshstock.pos.domain.fifo.FifoAllocator
 import com.freshstock.pos.domain.fifo.UomConverter
+import com.freshstock.pos.printing.DayEndCashflowDetailRow
+import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.EscPosFormatter
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.ReceiptLinePrintData
@@ -36,6 +42,10 @@ import com.freshstock.pos.printing.ReceiptPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -105,6 +115,7 @@ class PosRepository @Inject constructor(
     private val inventoryDao = db.inventoryDao()
     private val salesDao = db.salesDao()
     private val reportsDao = db.reportsDao()
+    private val expenseDao = db.expenseDao()
 
     /**
      * Records a supplier invoice offline and automatically generates one FIFO batch per line item.
@@ -177,11 +188,6 @@ class PosRepository @Inject constructor(
                     ?: run {
                         val slug = cleanProdName.uppercase().filter { it.isLetterOrDigit() }.take(8).ifBlank { "CUT" }
                         val prodId = "prod-${UUID.randomUUID().toString().take(8)}"
-                        val estSellCents = if (unitCostPerBase > 0L) {
-                            ((unitCostPerBase * 100.0) / 65.0).roundToLong().coerceAtLeast(unitCostPerBase)
-                        } else {
-                            950L
-                        }
                         val firstCatId = catalogDao.getFirstCategory()?.id
                         val created = ProductEntity(
                             id = prodId,
@@ -192,10 +198,10 @@ class PosRepository @Inject constructor(
                             name = cleanProdName,
                             description = "Created from receiving invoice $invoiceNumber",
                             baseUom = line.newProductBaseUom.uppercase(),
-                            sellPriceCents = estSellCents,
+                            sellPriceCents = 0L,
                             taxRateBps = 0,
-                            lowStockBaseQty = 5_000L,
-                            reorderBaseQty = 15_000L,
+                            lowStockBaseQty = 0L,
+                            reorderBaseQty = 0L,
                             isActive = true,
                             updatedAt = now
                         )
@@ -265,9 +271,9 @@ class PosRepository @Inject constructor(
 
         val netInvoiceTotal = (totalCost - discountCents.coerceAtLeast(0L)).coerceAtLeast(0L)
         val invoiceStatus = when {
-            amountPaidCents >= netInvoiceTotal -> "PAID"
+            amountPaidCents >= netInvoiceTotal && netInvoiceTotal > 0L -> "PAID"
             amountPaidCents > 0L -> "PARTIAL"
-            else -> "CREDIT"
+            else -> "UNPAID"
         }
         val payTime = System.currentTimeMillis()
         inventoryDao.insertInvoice(
@@ -351,6 +357,12 @@ class PosRepository @Inject constructor(
         for ((productId, totalRequestedQty) in requestedByProduct) {
             val product = catalogDao.getProductById(productId)
                 ?: error("Product $productId not found")
+            if (!product.isActive) {
+                error("${product.name} is inactive on POS. Enable it in Stock Management before selling.")
+            }
+            if (product.sellPriceCents <= 0L) {
+                error("${product.name} has no selling price set. Set a price in Stock Management before selling.")
+            }
             val availableQty = inventoryDao.getActiveFifoBatches(productId, config.branchId)
                 .sumOf { it.remainingBaseQty.coerceAtLeast(0L) }
             if (totalRequestedQty > availableQty) {
@@ -424,10 +436,15 @@ class PosRepository @Inject constructor(
                 )
             }
 
+            val qtyLabel = if (product.baseUom.equals("PIECE", ignoreCase = true)) {
+                UomConverter.formatBaseQty(baseQtySold, "PIECE")
+            } else {
+                "${"%.2f".format(line.inputQtyMilli / 1000.0)} ${line.inputUomCode}"
+            }
             printLines.add(
                 ReceiptLinePrintData(
                     name = product.name,
-                    qtyFormatted = "${"%.2f".format(line.inputQtyMilli / 1000.0)} ${line.inputUomCode}",
+                    qtyFormatted = qtyLabel,
                     unitPriceCents = CurrencyConverter.toDisplayCents(line.unitPriceCents, exchangeRate),
                     lineTotalCents = CurrencyConverter.toDisplayCents(lineSubtotal + lineTax, exchangeRate)
                 )
@@ -497,6 +514,9 @@ class PosRepository @Inject constructor(
             ReceiptPrintData(
                 companyName = config.companyName,
                 branchName = config.branchName,
+                phone = config.phone,
+                branchAddress = config.branchAddress,
+                taxNumber = config.taxNumber,
                 receiptNumber = receiptNumber,
                 cashierName = cashierName,
                 soldAtMillis = now,
@@ -696,7 +716,18 @@ class PosRepository @Inject constructor(
         } else {
             product.categoryId
         }
-        val finalProd = product.copy(categoryId = resolvedCatId)
+        val existingProduct = catalogDao.getProductById(product.id)
+        val finalProd = if (existingProduct != null) {
+            product.copy(
+                categoryId = resolvedCatId,
+                sellPriceCents = existingProduct.sellPriceCents,
+                lowStockBaseQty = existingProduct.lowStockBaseQty,
+                reorderBaseQty = existingProduct.reorderBaseQty,
+                isActive = existingProduct.isActive
+            )
+        } else {
+            product.copy(categoryId = resolvedCatId)
+        }
         catalogDao.upsertProduct(finalProd)
         finalProd
     }
@@ -838,6 +869,46 @@ class PosRepository @Inject constructor(
             lowStockBaseQty = lowStockBaseQty.coerceAtLeast(0L),
             reorderBaseQty = reorderBaseQty.coerceAtLeast(0L),
             updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun updateProductStockSettings(
+        productId: String,
+        sellPriceCents: Long,
+        lowStockBaseQty: Long,
+        reorderBaseQty: Long,
+        isActive: Boolean
+    ) {
+        catalogDao.updateProductStockSettings(
+            productId = productId,
+            sellPriceCents = sellPriceCents.coerceAtLeast(0L),
+            lowStockBaseQty = lowStockBaseQty.coerceAtLeast(0L),
+            reorderBaseQty = reorderBaseQty.coerceAtLeast(0L),
+            isActive = isActive,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun updateCompanyDetails(
+        companyName: String,
+        branchName: String,
+        branchCode: String,
+        branchAddress: String,
+        phone: String,
+        taxNumber: String,
+        receiptFooter: String
+    ) = db.withTransaction {
+        val existing = reportsDao.getDeviceConfig() ?: error("Device not configured")
+        reportsDao.saveDeviceConfig(
+            existing.copy(
+                companyName = companyName.trim().ifBlank { existing.companyName },
+                branchName = branchName.trim().ifBlank { existing.branchName },
+                branchCode = branchCode.trim().uppercase().ifBlank { existing.branchCode },
+                branchAddress = branchAddress.trim(),
+                phone = phone.trim(),
+                taxNumber = taxNumber.trim(),
+                receiptFooter = receiptFooter.trim()
+            )
         )
     }
 
@@ -1116,7 +1187,7 @@ class PosRepository @Inject constructor(
         val newStatus = when {
             newPaid >= inv.totalCostCents -> "PAID"
             newPaid > 0L -> "PARTIAL"
-            else -> "CREDIT"
+            else -> "UNPAID"
         }
         inventoryDao.updateInvoicePaymentSummary(inv.id, newPaid, newStatus)
     }
@@ -1608,6 +1679,419 @@ class PosRepository @Inject constructor(
             PrintJobEntity(
                 id = UUID.randomUUID().toString(),
                 jobType = "PRODUCT_LABEL",
+                escposPayload = bytes,
+                status = "QUEUED",
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    // ─── Expenses, Categories, Separate Payments & Recurring Billing ─────
+
+    suspend fun saveExpenseCategory(
+        categoryId: String?,
+        name: String,
+        description: String
+    ): ExpenseCategoryEntity = db.withTransaction {
+        val cleanName = name.trim()
+        require(cleanName.isNotBlank()) { "Category name cannot be blank" }
+        val config = reportsDao.getDeviceConfig()
+        val companyId = config?.companyId ?: "comp-default"
+        val now = System.currentTimeMillis()
+        val existingById = categoryId?.let { expenseDao.getCategoryById(it) }
+        val existingByName = expenseDao.getCategoryByNameIgnoreCase(cleanName)
+        if (existingById != null) {
+            val updated = existingById.copy(
+                name = cleanName,
+                description = description.trim(),
+                updatedAt = now
+            )
+            expenseDao.upsertExpenseCategory(updated)
+            expenseDao.updateCategoryNameOnExpenses(updated.id, updated.id, cleanName, now)
+            updated
+        } else if (existingByName != null) {
+            val updated = existingByName.copy(
+                description = description.trim().ifBlank { existingByName.description },
+                isActive = true,
+                updatedAt = now
+            )
+            expenseDao.upsertExpenseCategory(updated)
+            updated
+        } else {
+            val created = ExpenseCategoryEntity(
+                id = "exp-cat-${UUID.randomUUID().toString().take(8)}",
+                companyId = companyId,
+                name = cleanName,
+                description = description.trim(),
+                isActive = true,
+                updatedAt = now
+            )
+            expenseDao.upsertExpenseCategory(created)
+            created
+        }
+    }
+
+    suspend fun deleteExpenseCategory(categoryId: String) = db.withTransaction {
+        val cat = expenseDao.getCategoryById(categoryId) ?: return@withTransaction
+        val now = System.currentTimeMillis()
+        expenseDao.updateCategoryNameOnExpenses(cat.id, null, cat.name, now)
+        expenseDao.deleteExpenseCategory(cat.id)
+    }
+
+    suspend fun saveExpense(
+        categoryId: String?,
+        categoryNameInput: String,
+        item: String,
+        vendor: String,
+        totalAmountCents: Long,
+        initialPaidCents: Long,
+        paymentMethod: String,
+        paymentReference: String,
+        expenseDate: Long,
+        notes: String,
+        isRecurring: Boolean,
+        recurrenceFrequency: String,
+        recurrenceIntervalDays: Int,
+        autoMarkPaid: Boolean,
+        userId: String
+    ): ExpenseEntity = db.withTransaction {
+        val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
+        val cleanItem = item.trim()
+        require(cleanItem.isNotBlank()) { "Expense item description is required" }
+        require(totalAmountCents > 0L) { "Expense amount must be positive" }
+
+        val cleanCatName = categoryNameInput.trim().ifBlank { "General" }
+        val resolvedCategory = if (!categoryId.isNullOrBlank()) {
+            expenseDao.getCategoryById(categoryId) ?: saveExpenseCategory(null, cleanCatName, "")
+        } else {
+            saveExpenseCategory(null, cleanCatName, "")
+        }
+
+        val now = System.currentTimeMillis()
+        val clampedPaid = initialPaidCents.coerceIn(0L, totalAmountCents)
+        val status = when {
+            clampedPaid >= totalAmountCents -> "PAID"
+            clampedPaid > 0L -> "PARTIAL"
+            else -> "UNPAID"
+        }
+        val normalizedFreq = if (isRecurring) recurrenceFrequency.uppercase() else "NONE"
+        val intervalDays = recurrenceIntervalDays.coerceAtLeast(1)
+        val nextDue = if (isRecurring && normalizedFreq != "NONE") {
+            computeNextDueDate(expenseDate, normalizedFreq, intervalDays)
+        } else {
+            null
+        }
+        val expId = "exp-${UUID.randomUUID().toString().take(8)}"
+        val entity = ExpenseEntity(
+            id = expId,
+            companyId = config.companyId,
+            branchId = config.branchId,
+            item = cleanItem,
+            categoryId = resolvedCategory.id,
+            categoryName = resolvedCategory.name,
+            vendor = vendor.trim(),
+            totalAmountCents = totalAmountCents,
+            amountPaidCents = clampedPaid,
+            status = status,
+            expenseDate = expenseDate,
+            notes = notes.trim(),
+            isRecurring = isRecurring && normalizedFreq != "NONE",
+            recurrenceFrequency = normalizedFreq,
+            recurrenceIntervalDays = intervalDays,
+            nextDueDate = nextDue,
+            autoMarkPaid = autoMarkPaid,
+            defaultPaymentMethod = paymentMethod.uppercase(),
+            parentExpenseId = null,
+            createdBy = userId,
+            createdAt = now,
+            updatedAt = now
+        )
+        expenseDao.upsertExpense(entity)
+
+        if (clampedPaid > 0L) {
+            expenseDao.insertExpensePayment(
+                ExpensePaymentEntity(
+                    id = UUID.randomUUID().toString(),
+                    expenseId = expId,
+                    amountCents = clampedPaid,
+                    method = paymentMethod.uppercase(),
+                    reference = paymentReference.trim(),
+                    paidAt = now,
+                    createdBy = userId
+                )
+            )
+        }
+        entity
+    }
+
+    suspend fun addExpensePayment(
+        expenseId: String,
+        amountCents: Long,
+        method: String,
+        reference: String,
+        userId: String
+    ) = db.withTransaction {
+        require(amountCents > 0L) { "Payment amount must be positive" }
+        val exp = expenseDao.getExpenseById(expenseId) ?: error("Expense not found")
+        val now = System.currentTimeMillis()
+        expenseDao.insertExpensePayment(
+            ExpensePaymentEntity(
+                id = UUID.randomUUID().toString(),
+                expenseId = exp.id,
+                amountCents = amountCents,
+                method = method.uppercase(),
+                reference = reference.trim(),
+                paidAt = now,
+                createdBy = userId
+            )
+        )
+        val newPaid = exp.amountPaidCents + amountCents
+        val newStatus = when {
+            newPaid >= exp.totalAmountCents -> "PAID"
+            newPaid > 0L -> "PARTIAL"
+            else -> "UNPAID"
+        }
+        expenseDao.updateExpensePaymentSummary(exp.id, newPaid, newStatus, now)
+    }
+
+    suspend fun updateExpenseRecurrence(
+        expenseId: String,
+        isRecurring: Boolean,
+        frequency: String,
+        intervalDays: Int,
+        autoMarkPaid: Boolean,
+        defaultMethod: String
+    ) = db.withTransaction {
+        val exp = expenseDao.getExpenseById(expenseId) ?: error("Expense not found")
+        val now = System.currentTimeMillis()
+        val freq = if (isRecurring) frequency.uppercase() else "NONE"
+        val cleanDays = intervalDays.coerceAtLeast(1)
+        val nextDue = if (isRecurring && freq != "NONE") {
+            computeNextDueDate(maxOf(exp.expenseDate, now), freq, cleanDays)
+        } else {
+            null
+        }
+        expenseDao.updateExpenseRecurrence(
+            expenseId = exp.id,
+            isRecurring = isRecurring && freq != "NONE",
+            frequency = freq,
+            intervalDays = cleanDays,
+            nextDueDate = nextDue,
+            autoMarkPaid = autoMarkPaid,
+            defaultMethod = defaultMethod.uppercase(),
+            updatedAt = now
+        )
+    }
+
+    suspend fun processDueRecurringExpenses(userId: String): Int = db.withTransaction {
+        val now = System.currentTimeMillis()
+        val dueTemplates = expenseDao.getDueRecurringExpenses(now)
+        var generated = 0
+        for (template in dueTemplates) {
+            var cursorDue = template.nextDueDate ?: continue
+            var safety = 0
+            while (cursorDue <= now && safety < 12) {
+                safety++
+                val paidAmount = if (template.autoMarkPaid) template.totalAmountCents else 0L
+                val status = if (template.autoMarkPaid) "PAID" else "UNPAID"
+                val childId = "exp-${UUID.randomUUID().toString().take(8)}"
+                val child = ExpenseEntity(
+                    id = childId,
+                    companyId = template.companyId,
+                    branchId = template.branchId,
+                    item = template.item,
+                    categoryId = template.categoryId,
+                    categoryName = template.categoryName,
+                    vendor = template.vendor,
+                    totalAmountCents = template.totalAmountCents,
+                    amountPaidCents = paidAmount,
+                    status = status,
+                    expenseDate = cursorDue,
+                    notes = if (template.notes.isBlank()) "Auto-generated recurring bill" else "${template.notes} (Recurring)",
+                    isRecurring = false,
+                    recurrenceFrequency = "NONE",
+                    recurrenceIntervalDays = template.recurrenceIntervalDays,
+                    nextDueDate = null,
+                    autoMarkPaid = false,
+                    defaultPaymentMethod = template.defaultPaymentMethod,
+                    parentExpenseId = template.id,
+                    createdBy = userId,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                expenseDao.upsertExpense(child)
+                if (paidAmount > 0L) {
+                    expenseDao.insertExpensePayment(
+                        ExpensePaymentEntity(
+                            id = UUID.randomUUID().toString(),
+                            expenseId = childId,
+                            amountCents = paidAmount,
+                            method = template.defaultPaymentMethod,
+                            reference = "Auto-paid recurring",
+                            paidAt = cursorDue,
+                            createdBy = userId
+                        )
+                    )
+                }
+                generated++
+                cursorDue = computeNextDueDate(cursorDue, template.recurrenceFrequency, template.recurrenceIntervalDays)
+            }
+            expenseDao.updateNextDueDate(template.id, cursorDue, now)
+        }
+        generated
+    }
+
+    internal fun computeNextDueDate(fromMillis: Long, frequency: String, customDays: Int): Long {
+        val cal = Calendar.getInstance().apply { timeInMillis = fromMillis }
+        when (frequency.uppercase()) {
+            "DAILY" -> cal.add(Calendar.DAY_OF_YEAR, 1)
+            "WEEKLY" -> cal.add(Calendar.WEEK_OF_YEAR, 1)
+            "MONTHLY" -> cal.add(Calendar.MONTH, 1)
+            "CUSTOM_DAYS" -> cal.add(Calendar.DAY_OF_YEAR, customDays.coerceAtLeast(1))
+            else -> cal.add(Calendar.MONTH, 1)
+        }
+        return cal.timeInMillis
+    }
+
+    // ─── Alert Dismissals ────────────────────────────────────────────────
+
+    suspend fun dismissAlert(alertKey: String, alertType: String) {
+        expenseDao.dismissAlert(
+            AlertDismissalEntity(
+                alertKey = alertKey,
+                alertType = alertType,
+                dismissedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun restoreDismissedAlerts() {
+        expenseDao.clearAllDismissals()
+    }
+
+    // ─── Day-End Printout Builder ────────────────────────────────────────
+
+    suspend fun buildDayEndReportData(dateMillis: Long, generatedBy: String): DayEndReportData {
+        val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = dateMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startMs = cal.timeInMillis
+        val endMs = startMs + 86_399_999L
+        val dateLabel = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(startMs))
+
+        val salesTotals = reportsDao.getDayEndSalesTotals(startMs, endMs)
+        val invoiceTotals = reportsDao.getDayEndInvoiceTotals(startMs, endMs)
+        val invoicePaid = reportsDao.getDayEndSupplierPaymentsTotal(startMs, endMs).totalCents
+        val expenseTotals = reportsDao.getDayEndExpenseTotals(startMs, endMs)
+        val expensePaid = reportsDao.getDayEndExpensePaymentsTotal(startMs, endMs).totalCents
+        val customerReturns = reportsDao.getDayEndCustomerReturnsTotals(startMs, endMs)
+        val returnsOut = reportsDao.getDayEndReturnsOutTotals(startMs, endMs)
+
+        val salesByMethod = reportsDao.getDayEndSalesPaymentBreakdown(startMs, endMs)
+        val invPayByMethod = reportsDao.getDayEndSupplierPaymentsByMethod(startMs, endMs)
+        val expPayByMethod = reportsDao.getDayEndExpensePaymentsByMethod(startMs, endMs)
+
+        val cashflowDetails = mutableListOf<DayEndCashflowDetailRow>()
+        for (row in salesByMethod) {
+            if (row.baseCents > 0L) {
+                cashflowDetails.add(
+                    DayEndCashflowDetailRow(
+                        category = "POS Sales",
+                        method = row.method,
+                        isInflow = true,
+                        amountCents = row.baseCents
+                    )
+                )
+            }
+        }
+        if (returnsOut.refundAmountCents > 0L) {
+            cashflowDetails.add(
+                DayEndCashflowDetailRow(
+                    category = "Supplier Returns",
+                    method = "CREDIT",
+                    isInflow = true,
+                    amountCents = returnsOut.refundAmountCents
+                )
+            )
+        }
+        if (customerReturns.refundedCents > 0L) {
+            cashflowDetails.add(
+                DayEndCashflowDetailRow(
+                    category = "Customer Refunds",
+                    method = "CASH",
+                    isInflow = false,
+                    amountCents = customerReturns.refundedCents
+                )
+            )
+        }
+        for (row in invPayByMethod) {
+            if (row.baseCents > 0L) {
+                cashflowDetails.add(
+                    DayEndCashflowDetailRow(
+                        category = "Invoice Payment",
+                        method = row.method,
+                        isInflow = false,
+                        amountCents = row.baseCents
+                    )
+                )
+            }
+        }
+        for (row in expPayByMethod) {
+            if (row.baseCents > 0L) {
+                cashflowDetails.add(
+                    DayEndCashflowDetailRow(
+                        category = "Operating Expense",
+                        method = row.method,
+                        isInflow = false,
+                        amountCents = row.baseCents
+                    )
+                )
+            }
+        }
+
+        val totalInflow = salesTotals.netSalesCents + returnsOut.refundAmountCents
+        val totalOutflow = customerReturns.refundedCents + invoicePaid + expensePaid
+        return DayEndReportData(
+            companyName = config.companyName,
+            branchName = config.branchName,
+            phone = config.phone,
+            branchAddress = config.branchAddress,
+            taxNumber = config.taxNumber,
+            reportDateLabel = dateLabel,
+            generatedAtMillis = System.currentTimeMillis(),
+            generatedBy = generatedBy,
+            currencyCode = config.currencyCode,
+            salesCount = salesTotals.txCount,
+            salesTotalCents = salesTotals.netSalesCents,
+            customerReturnsCount = customerReturns.noteCount,
+            customerReturnsCents = customerReturns.refundedCents,
+            netSalesCents = (salesTotals.netSalesCents - customerReturns.refundedCents).coerceAtLeast(0L),
+            invoicesCount = invoiceTotals.invoiceCount,
+            invoicesReceivedCents = invoiceTotals.totalCostCents,
+            invoicePaymentsCents = invoicePaid,
+            operatingExpensesCount = expenseTotals.expenseCount,
+            operatingExpensesCents = expenseTotals.totalIncurredCents,
+            expensePaymentsCents = expensePaid,
+            returnsOutCents = returnsOut.refundAmountCents,
+            cashflowInflowCents = totalInflow,
+            cashflowOutflowCents = totalOutflow,
+            netCashflowCents = totalInflow - totalOutflow,
+            cashflowDetails = cashflowDetails
+        )
+    }
+
+    suspend fun queueDayEndPrint(data: DayEndReportData) {
+        val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
+        val bytes = EscPosFormatter(config.printerWidthMm).formatDayEndReport(data)
+        reportsDao.insertPrintJob(
+            PrintJobEntity(
+                id = UUID.randomUUID().toString(),
+                jobType = "DAY_END_REPORT",
                 escposPayload = bytes,
                 status = "QUEUED",
                 createdAt = System.currentTimeMillis()

@@ -16,6 +16,9 @@ data class ReceiptLinePrintData(
 data class ReceiptPrintData(
     val companyName: String,
     val branchName: String,
+    val phone: String = "",
+    val branchAddress: String = "",
+    val taxNumber: String = "",
     val receiptNumber: String,
     val cashierName: String,
     val soldAtMillis: Long,
@@ -27,6 +30,41 @@ data class ReceiptPrintData(
     val totalCents: Long,
     val payments: List<PaymentEntity>,
     val footerText: String
+)
+
+data class DayEndCashflowDetailRow(
+    val category: String,
+    val method: String,
+    val isInflow: Boolean,
+    val amountCents: Long
+)
+
+data class DayEndReportData(
+    val companyName: String,
+    val branchName: String,
+    val phone: String = "",
+    val branchAddress: String = "",
+    val taxNumber: String = "",
+    val reportDateLabel: String,
+    val generatedAtMillis: Long,
+    val generatedBy: String,
+    val currencyCode: String,
+    val salesCount: Int,
+    val salesTotalCents: Long,
+    val customerReturnsCount: Int,
+    val customerReturnsCents: Long,
+    val netSalesCents: Long,
+    val invoicesCount: Int,
+    val invoicesReceivedCents: Long,
+    val invoicePaymentsCents: Long,
+    val operatingExpensesCount: Int,
+    val operatingExpensesCents: Long,
+    val expensePaymentsCents: Long,
+    val returnsOutCents: Long,
+    val cashflowInflowCents: Long,
+    val cashflowOutflowCents: Long,
+    val netCashflowCents: Long,
+    val cashflowDetails: List<DayEndCashflowDetailRow>
 )
 
 data class StockSummaryPrintData(
@@ -89,6 +127,15 @@ class EscPosFormatter(widthMm: Int = 58) {
         writeLine(data.companyName.take(columns))
         writeBytes(0x1B, 0x45, 0x00)
         writeLine(data.branchName.take(columns))
+        if (data.branchAddress.isNotBlank()) {
+            writeLine(data.branchAddress.take(columns))
+        }
+        if (data.phone.isNotBlank()) {
+            writeLine("Tel: ${data.phone}".take(columns))
+        }
+        if (data.taxNumber.isNotBlank()) {
+            writeLine("Tax/VAT: ${data.taxNumber}".take(columns))
+        }
         writeLine("-".repeat(columns))
 
         // Left align metadata
@@ -266,6 +313,84 @@ class EscPosFormatter(widthMm: Int = 58) {
             writeLine("-".repeat(columns))
             writeBytes(0x1D, 0x56, 0x42, 0x00)
         }
+        return out.toByteArray()
+    }
+
+    fun formatDayEndReport(data: DayEndReportData): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun writeBytes(vararg b: Int) = b.forEach { out.write(it) }
+        fun writeLine(text: String = "") = out.write((text + "\n").toByteArray(Charsets.US_ASCII))
+        fun money(cents: Long) = formatMoney(cents, data.currencyCode)
+
+        writeBytes(0x1B, 0x40)
+        writeBytes(0x1B, 0x61, 0x01)
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine(data.companyName.take(columns))
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine(data.branchName.take(columns))
+        if (data.phone.isNotBlank()) writeLine("Tel: ${data.phone}".take(columns))
+        writeLine("DAY-END SUMMARY REPORT")
+        writeLine("=".repeat(columns))
+
+        writeBytes(0x1B, 0x61, 0x00)
+        val genStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(data.generatedAtMillis))
+        writeLine("Date: ${data.reportDateLabel}")
+        writeLine("By:   ${data.generatedBy}".take(columns))
+        writeLine("Prnt: $genStr")
+        writeLine("-".repeat(columns))
+
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine("1. SALES")
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine(padColumns("POS Sales (${data.salesCount})", money(data.salesTotalCents)))
+        writeLine(padColumns("Returns (${data.customerReturnsCount})", "-" + money(data.customerReturnsCents)))
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine(padColumns("NET SALES", money(data.netSalesCents)))
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine("-".repeat(columns))
+
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine("2. INVOICES & STOCK")
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine(padColumns("Received (${data.invoicesCount})", money(data.invoicesReceivedCents)))
+        writeLine(padColumns("Inv. Payments", money(data.invoicePaymentsCents)))
+        writeLine(padColumns("Supplier Returns", money(data.returnsOutCents)))
+        writeLine("-".repeat(columns))
+
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine("3. EXPENSES")
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine(padColumns("Bills (${data.operatingExpensesCount})", money(data.operatingExpensesCents)))
+        writeLine(padColumns("Expense Paid", money(data.expensePaymentsCents)))
+        writeLine("-".repeat(columns))
+
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine("4. CASHFLOW SUMMARY")
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine(padColumns("Total Inflow", money(data.cashflowInflowCents)))
+        writeLine(padColumns("Total Outflow", "-" + money(data.cashflowOutflowCents)))
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine(padColumns("NET CASHFLOW", money(data.netCashflowCents)))
+        writeBytes(0x1B, 0x45, 0x00)
+        writeLine("-".repeat(columns))
+
+        writeBytes(0x1B, 0x45, 0x01)
+        writeLine("5. CASHFLOW DETAILS")
+        writeBytes(0x1B, 0x45, 0x00)
+        if (data.cashflowDetails.isEmpty()) {
+            writeLine("No cashflow movements recorded")
+        } else {
+            for (row in data.cashflowDetails) {
+                val sign = if (row.isInflow) "+" else "-"
+                writeLine(padColumns("${row.category} (${row.method})", "$sign${money(row.amountCents)}"))
+            }
+        }
+        writeLine("=".repeat(columns))
+        writeBytes(0x1B, 0x61, 0x01)
+        writeLine("FreshStock POS End of Day")
+        writeLine("")
+        writeLine("")
+        writeBytes(0x1D, 0x56, 0x42, 0x00)
         return out.toByteArray()
     }
 

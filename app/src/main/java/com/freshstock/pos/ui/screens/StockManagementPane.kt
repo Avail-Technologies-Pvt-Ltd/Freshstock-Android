@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,7 +60,6 @@ import com.freshstock.pos.data.local.entity.BatchAdjustmentEntity
 import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.CreditNoteEntity
 import com.freshstock.pos.data.local.entity.CreditNoteItemEntity
-import com.freshstock.pos.data.local.entity.DepartmentEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.data.local.entity.ReturnOutEntity
@@ -110,7 +110,6 @@ fun StockManagementPane(
     companyName: String,
     branchName: String,
     products: List<ProductEntity>,
-    departments: List<DepartmentEntity>,
     categories: List<CategoryEntity>,
     suppliers: List<SupplierEntity>,
     invoices: List<SupplierInvoiceEntity>,
@@ -127,7 +126,7 @@ fun StockManagementPane(
     stockTransferItems: List<StockTransferItemEntity>,
     currencyCode: String,
     onAdjustStock: (productId: String, deltaGrams: Long, unitCostUsdCents: Long, reason: String) -> Unit,
-    onUpdatePriceAndThresholds: (productId: String, sellPriceCents: Long, lowStockBaseQty: Long, reorderBaseQty: Long) -> Unit,
+    onUpdateStockSettings: (productId: String, sellPriceCents: Long, lowStockBaseQty: Long, reorderBaseQty: Long, isActive: Boolean) -> Unit,
     onApplyMassPrices: (List<Pair<String, Long>>) -> Unit,
     onSaveAdjustmentReason: (name: String, type: String, description: String) -> Unit,
     onReverseBatchAdjustment: (String) -> Unit,
@@ -162,7 +161,6 @@ fun StockManagementPane(
 
     // Mass Price state
     var massSearch by remember { mutableStateOf("") }
-    var massDeptId by remember { mutableStateOf<String?>(null) }
     var massCatId by remember { mutableStateOf<String?>(null) }
     var formulaDirection by remember { mutableStateOf(PriceFormulaDirection.INCREASE) }
     var formulaMode by remember { mutableStateOf(PriceFormulaValueMode.PERCENTAGE) }
@@ -362,6 +360,28 @@ fun StockManagementPane(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(prod.name, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                        if (!prod.isActive) {
+                                            Surface(color = FreshStockColors.ErrorSoft, shape = ContinuousRoundedCornerShape(6.dp)) {
+                                                Text(
+                                                    "INACTIVE ON POS",
+                                                    color = FreshStockColors.ErrorRed,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        if (prod.sellPriceCents <= 0L) {
+                                            Surface(color = FreshStockColors.ErrorSoft, shape = ContinuousRoundedCornerShape(6.dp)) {
+                                                Text(
+                                                    "UNPRICED",
+                                                    color = FreshStockColors.ErrorRed,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         if (isLow) {
                                             Surface(color = FreshStockColors.WarningSoft, shape = ContinuousRoundedCornerShape(6.dp)) {
                                                 Text(
@@ -410,7 +430,7 @@ fun StockManagementPane(
                                         OutlinedButton(onClick = { editPriceTarget = prod }) {
                                             Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(Modifier.width(3.dp))
-                                            Text("Price & Alerts", maxLines = 1, softWrap = false)
+                                            Text("Price, Alerts & Status", maxLines = 1, softWrap = false)
                                         }
                                     }
                                     Button(
@@ -453,14 +473,11 @@ fun StockManagementPane(
                     permissions = permissions,
                     currencyCode = currencyCode,
                     products = products,
-                    departments = departments,
                     categories = categories,
                     valuations = valuations,
                     batches = batches,
                     searchQuery = massSearch,
                     onSearchChange = { massSearch = it },
-                    selectedDepartmentId = massDeptId,
-                    onDepartmentChange = { massDeptId = it },
                     selectedCategoryId = massCatId,
                     onCategoryChange = { massCatId = it },
                     direction = formulaDirection,
@@ -645,7 +662,7 @@ fun StockManagementPane(
 
         AlertDialog(
             onDismissRequest = { detailsTarget = null },
-            title = { Text("Stock Details — ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Stock Details - ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -689,30 +706,34 @@ fun StockManagementPane(
         var priceText by remember { mutableStateOf("%.2f".format(Locale.US, prod.sellPriceCents / 100.0)) }
         var lowText by remember { mutableStateOf("%.3f".format(Locale.US, prod.lowStockBaseQty / 1000.0)) }
         var reorderText by remember { mutableStateOf("%.3f".format(Locale.US, prod.reorderBaseQty / 1000.0)) }
+        var isActive by remember { mutableStateOf(prod.isActive) }
 
         AlertDialog(
             onDismissRequest = { editPriceTarget = null },
-            title = { Text("Manage Price & Alerts — ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Manage Price, Alerts & Status - ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = priceText, onValueChange = { priceText = it }, label = { Text("Selling Price ($currencyCode/${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    OutlinedTextField(value = priceText, onValueChange = { priceText = it }, label = { Text("Selling Price ($currencyCode/${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = lowText, onValueChange = { lowText = it }, label = { Text("Low Alert (${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = reorderText, onValueChange = { reorderText = it }, label = { Text("Reorder Target (${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                     }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Active on POS Counter", fontWeight = FontWeight.Medium)
+                        Switch(checked = isActive, onCheckedChange = { isActive = it })
+                    }
                 }
             },
             confirmButton = {
+                val cents = ((priceText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
                 Button(
+                    enabled = cents >= 0L,
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
-                        val cents = ((priceText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
                         val lowMilli = ((lowText.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
                         val reorderMilli = ((reorderText.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
-                        if (cents > 0L) {
-                            onUpdatePriceAndThresholds(prod.id, cents, lowMilli, reorderMilli)
-                            editPriceTarget = null
-                        }
+                        onUpdateStockSettings(prod.id, cents, lowMilli, reorderMilli, isActive)
+                        editPriceTarget = null
                     }
                 ) { Text("Save Settings") }
             },
@@ -728,7 +749,7 @@ fun StockManagementPane(
 
         AlertDialog(
             onDismissRequest = { adjustTarget = null },
-            title = { Text("Adjust Stock — ${prod.name}", color = FreshStockColors.NavyDark) },
+            title = { Text("Adjust Stock - ${prod.name}", color = FreshStockColors.NavyDark) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -776,7 +797,7 @@ fun StockManagementPane(
         val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
         AlertDialog(
             onDismissRequest = { inspectAdjTarget = null },
-            title = { Text("Adjustment Audit — ${adj.batchCode}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Adjustment Audit - ${adj.batchCode}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Product: ${prod?.name ?: adj.productId}", fontWeight = FontWeight.SemiBold)

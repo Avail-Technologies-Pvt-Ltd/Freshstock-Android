@@ -16,6 +16,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.ui.FreshStockTabletShell
 import com.freshstock.pos.ui.PosViewModel
+import com.freshstock.pos.ui.screens.InitialSetupScreen
 import com.freshstock.pos.ui.screens.LoginScreen
 import com.freshstock.pos.ui.screens.SplashScreen
 import com.freshstock.pos.ui.theme.FreshStockTheme
@@ -72,6 +73,14 @@ class MainActivity : ComponentActivity() {
                             onSplashComplete = { splashCompleted = true }
                         )
                     }
+                    state.needsInitialSetup -> {
+                        InitialSetupScreen(
+                            isBusy = state.isBusy,
+                            statusMessage = state.statusMessage,
+                            onCompleteSetup = vm::completeInitialSetup,
+                            onLoadDemoShop = vm::loadDemoWorkspace
+                        )
+                    }
                     !state.isAuthenticated -> {
                         LoginScreen(
                             deviceConfig = state.deviceConfig,
@@ -87,21 +96,32 @@ class MainActivity : ComponentActivity() {
                             onSaveUserAccount = vm::saveUserAccount,
                             onResetUserPassword = vm::resetUserPassword,
                             onSavePreferences = vm::saveAppPreferences,
+                            onSaveCompanyDetails = vm::saveCompanyDetails,
                             onSetDefaultCurrency = vm::setDefaultPosCurrency,
                             onCheckout = { items, method, currency, rate, tendered, discount, onSuccess ->
                                 vm.completeSale(items, method, currency, rate, tendered, discount, onSuccess)
                             },
                             onSaveProduct = vm::saveProduct,
-                            onSaveCategory = { id, name, deptId, sort -> vm.saveCategory(id, name, deptId, sort) },
+                            onSaveCategory = { id, name, sort -> vm.saveCategory(id, name, null, sort) },
                             onDeleteCategory = vm::deleteCategory,
-                            onSaveDepartment = vm::saveDepartment,
                             onAdjustStock = vm::adjustStock,
                             onMarkBatchExpired = vm::markBatchExpired,
                             onPostInvoice = vm::receiveSupplierInvoice,
                             onAddFollowUpPayment = vm::addSupplierInvoicePayment,
                             onAddSupplier = vm::addSupplier,
                             onRecordSpoilage = vm::recordSpoilage,
-                            onUpdatePriceAndThresholds = vm::updateProductPriceAndThresholds,
+                            onUpdateStockSettings = vm::updateProductStockSettings,
+                            onSaveExpense = vm::saveExpense,
+                            onAddExpensePayment = vm::addExpensePayment,
+                            onUpdateExpenseRecurrence = vm::updateExpenseRecurrence,
+                            onSaveExpenseCategory = vm::saveExpenseCategory,
+                            onDeleteExpenseCategory = vm::deleteExpenseCategory,
+                            onDismissAlert = vm::dismissAlert,
+                            onRestoreDismissedAlerts = vm::restoreDismissedAlerts,
+                            onSelectDayEndDate = vm::selectDayEndDate,
+                            onPrintDayEnd = vm::printDayEndReport,
+                            onShareDayEndPng = vm::shareDayEndPng,
+                            onShareDayEndPdf = vm::shareDayEndPdf,
                             onApplyMassPrices = vm::applyMassPriceUpdates,
                             onSaveAdjustmentReason = vm::upsertAdjustmentReason,
                             onRecordBatchAdjustment = vm::recordBatchAdjustment,
@@ -151,6 +171,8 @@ class MainActivity : ComponentActivity() {
                             onFlushPrintQueue = vm::flushPrintQueue,
                             onPairPortal = vm::pairWithPortal,
                             onSyncNow = vm::syncNow,
+                            onPingSubscription = vm::pingSubscriptionStatus,
+                            onRedeemSubscriptionKey = vm::redeemSubscriptionKey,
                             onDismissStatus = vm::clearStatusMessage
                         )
                     }

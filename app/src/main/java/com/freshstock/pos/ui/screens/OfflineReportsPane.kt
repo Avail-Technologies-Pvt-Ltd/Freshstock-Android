@@ -22,6 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -29,7 +33,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,24 +59,34 @@ import com.freshstock.pos.data.local.dao.CashierPerformanceRow
 import com.freshstock.pos.data.local.dao.CategoryBreakdownRow
 import com.freshstock.pos.data.local.dao.PaymentBreakdownRow
 import com.freshstock.pos.data.local.dao.ProductSalesReportRow
+import com.freshstock.pos.data.local.dao.ProductShrinkageRow
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.dao.SalesKpiSummaryRow
+import com.freshstock.pos.data.local.dao.ShrinkageLossSummaryRow
+import com.freshstock.pos.domain.fifo.MeatProfitCalculator
 import com.freshstock.pos.domain.fifo.UomConverter
+import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.SalesTrendBucketUi
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.max
 
 private enum class ReportSubTab(val title: String) {
     OVERVIEW("Overview & Graphs"),
     TOP_PERFORMERS("Top Performers"),
-    STOCK_VALUATION("Stock Valuation Graph")
+    STOCK_VALUATION("Stock Valuation Graph"),
+    DAY_END("Day-End Printout")
 }
 
 private enum class PerformerMetric(val label: String, val requiresProfitAccess: Boolean) {
-    PROFIT("Profit", true),
+    NET_PROFIT("Net Profit", true),
+    PROFIT("Gross Profit", true),
     REVENUE("Revenue", false),
     SALES_COUNT("Sales Count", false),
     VOLUME("Volume (Qty)", false),
@@ -92,6 +108,9 @@ fun OfflineReportsPane(
     permissions: RolePermissions,
     reportDaysBack: Int,
     kpi: SalesKpiSummaryRow,
+    shrinkageSummary: ShrinkageLossSummaryRow = ShrinkageLossSummaryRow(0L, 0L, 0L, 0L),
+    customerReturnsCents: Long = 0L,
+    productShrinkage: Map<String, ProductShrinkageRow> = emptyMap(),
     paymentBreakdown: List<PaymentBreakdownRow>,
     productSales: List<ProductSalesReportRow>,
     categoryBreakdown: List<CategoryBreakdownRow>,
@@ -100,7 +119,13 @@ fun OfflineReportsPane(
     valuations: List<ProductStockValuationRow>,
     currencyCode: String,
     onChangeRange: (Int) -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    dayEndReport: DayEndReportData? = null,
+    dayEndDateMillis: Long = System.currentTimeMillis(),
+    onSelectDayEndDate: (Long) -> Unit = {},
+    onPrintDayEnd: (DayEndReportData) -> Unit = {},
+    onShareDayEndPng: (DayEndReportData) -> Unit = {},
+    onShareDayEndPdf: (DayEndReportData) -> Unit = {}
 ) {
     val availableMetrics = remember(permissions) {
         PerformerMetric.entries.filter { !it.requiresProfitAccess || permissions.canSeeProfitAndCost }
@@ -145,8 +170,20 @@ fun OfflineReportsPane(
 
         // KPI Summary Strip
         item {
-            val profitCents = kpi.netSalesCents - kpi.fifoCogsCents
-            val marginPct = if (kpi.netSalesCents > 0L) (profitCents * 100.0) / kpi.netSalesCents else 0.0
+            val shrinkageLossCents = shrinkageSummary.netShrinkageCostCents
+            val grossProfitCents = MeatProfitCalculator.grossMeatProfitCents(
+                netSalesCents = kpi.netSalesCents,
+                batchCostCents = kpi.fifoCogsCents,
+                customerReturnsCents = customerReturnsCents
+            )
+            val netProfitCents = MeatProfitCalculator.netMeatProfitCents(
+                netSalesCents = kpi.netSalesCents,
+                batchCostCents = kpi.fifoCogsCents,
+                shrinkageLossCents = shrinkageLossCents,
+                customerReturnsCents = customerReturnsCents
+            )
+            val grossMarginPct = MeatProfitCalculator.marginPercent(grossProfitCents, kpi.netSalesCents)
+            val netMarginPct = MeatProfitCalculator.marginPercent(netProfitCents, kpi.netSalesCents)
             val avgBasketCents = if (kpi.completedCount > 0) kpi.netSalesCents / kpi.completedCount else 0L
             val totalStockCost = valuations.sumOf { it.stockCostValueCents }
             val totalStockRetail = valuations.sumOf { (it.qtyOnHandMilli * it.sellPriceCents) / 1000L }
@@ -155,11 +192,43 @@ fun OfflineReportsPane(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ReportKpiCard("Net Revenue", "$currencyCode %.2f".format(Locale.US, kpi.netSalesCents / 100.0), "${kpi.completedCount} completed", FreshStockColors.NavyDark)
+                ReportKpiCard(
+                    "Net Revenue",
+                    "$currencyCode %.2f".format(Locale.US, kpi.netSalesCents / 100.0),
+                    if (customerReturnsCents > 0L) "Returns: -$currencyCode %.2f".format(Locale.US, customerReturnsCents / 100.0) else "${kpi.completedCount} completed",
+                    FreshStockColors.NavyDark
+                )
                 if (permissions.canSeeProfitAndCost) {
-                    ReportKpiCard("Gross Profit", "$currencyCode %.2f".format(Locale.US, profitCents / 100.0), "%.1f%% margin".format(Locale.US, marginPct), FreshStockColors.GreenPrimary)
-                    ReportKpiCard("FIFO COGS", "$currencyCode %.2f".format(Locale.US, kpi.fifoCogsCents / 100.0), "Cost of goods sold", FreshStockColors.TextPrimary)
-                    ReportKpiCard("Stock Value (Cost)", "$currencyCode %.2f".format(Locale.US, totalStockCost / 100.0), "Retail: $currencyCode %.2f".format(Locale.US, totalStockRetail / 100.0), FreshStockColors.NavyMid)
+                    ReportKpiCard(
+                        "Gross Meat Profit",
+                        "$currencyCode %.2f".format(Locale.US, grossProfitCents / 100.0),
+                        "%.1f%% gross margin".format(Locale.US, grossMarginPct),
+                        FreshStockColors.GreenTeal
+                    )
+                    ReportKpiCard(
+                        "Batch Cost Sold",
+                        "$currencyCode %.2f".format(Locale.US, kpi.fifoCogsCents / 100.0),
+                        "Batch cost of cuts sold",
+                        FreshStockColors.TextPrimary
+                    )
+                    ReportKpiCard(
+                        "Shrinkage & Trim",
+                        "$currencyCode %.2f".format(Locale.US, shrinkageLossCents / 100.0),
+                        if (shrinkageSummary.shrinkageQtyMilli > 0L) "${UomConverter.formatBaseQty(shrinkageSummary.shrinkageQtyMilli, "KG")} recorded" else "Spoilage & trim deductions",
+                        FreshStockColors.WarningAmber
+                    )
+                    ReportKpiCard(
+                        "Net Meat Profit",
+                        "$currencyCode %.2f".format(Locale.US, netProfitCents / 100.0),
+                        "%.1f%% net margin".format(Locale.US, netMarginPct),
+                        if (netProfitCents < 0L) FreshStockColors.ErrorRed else FreshStockColors.GreenPrimary
+                    )
+                    ReportKpiCard(
+                        "Stock Value (Cost)",
+                        "$currencyCode %.2f".format(Locale.US, totalStockCost / 100.0),
+                        "Retail: $currencyCode %.2f".format(Locale.US, totalStockRetail / 100.0),
+                        FreshStockColors.NavyMid
+                    )
                 }
                 ReportKpiCard("Avg Basket", "$currencyCode %.2f".format(Locale.US, avgBasketCents / 100.0), "${kpi.voidedCount} voided", FreshStockColors.GreenTeal)
             }
@@ -184,6 +253,17 @@ fun OfflineReportsPane(
 
         when (activeSubTab) {
             ReportSubTab.OVERVIEW -> {
+                if (permissions.canSeeProfitAndCost) {
+                    item {
+                        MeatProfitWaterfallCard(
+                            netSalesCents = kpi.netSalesCents,
+                            customerReturnsCents = customerReturnsCents,
+                            batchCostCents = kpi.fifoCogsCents,
+                            shrinkageLossCents = shrinkageSummary.netShrinkageCostCents,
+                            currencyCode = currencyCode
+                        )
+                    }
+                }
                 item {
                     RevenueProfitTrendChartCard(
                         trend = salesTrend,
@@ -249,6 +329,7 @@ fun OfflineReportsPane(
                 item {
                     MostPerformingProductsCard(
                         productSales = productSales,
+                        productShrinkage = productShrinkage,
                         metric = selectedMetric,
                         showProfit = permissions.canSeeProfitAndCost,
                         currencyCode = currencyCode
@@ -287,6 +368,204 @@ fun OfflineReportsPane(
                     )
                 }
             }
+
+            ReportSubTab.DAY_END -> {
+                item {
+                    DayEndPrintoutCard(
+                        dayEndReport = dayEndReport,
+                        dayEndDateMillis = dayEndDateMillis,
+                        currencyCode = currencyCode,
+                        onSelectDate = onSelectDayEndDate,
+                        onPrintPos = onPrintDayEnd,
+                        onSharePng = onShareDayEndPng,
+                        onSharePdf = onShareDayEndPdf
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayEndPrintoutCard(
+    dayEndReport: DayEndReportData?,
+    dayEndDateMillis: Long,
+    currencyCode: String,
+    onSelectDate: (Long) -> Unit,
+    onPrintPos: (DayEndReportData) -> Unit,
+    onSharePng: (DayEndReportData) -> Unit,
+    onSharePdf: (DayEndReportData) -> Unit
+) {
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    val todayMs = remember { System.currentTimeMillis() }
+
+    Card(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        "Day-End Printout & Cashflow Summary",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = FreshStockColors.NavyDark
+                    )
+                    Text(
+                        "Selected Date: ${dateFmt.format(Date(dayEndDateMillis))}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FreshStockColors.TextSecondary
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onSelectDate(dayEndDateMillis - TimeUnit.DAYS.toMillis(1)) }) {
+                        Text("< Prev Day")
+                    }
+                    OutlinedButton(onClick = { onSelectDate(todayMs) }) {
+                        Text("Today")
+                    }
+                    OutlinedButton(onClick = { onSelectDate(dayEndDateMillis + TimeUnit.DAYS.toMillis(1)) }) {
+                        Text("Next Day >")
+                    }
+                }
+            }
+
+            if (dayEndReport == null) {
+                Text(
+                    "Loading Day-End summary for ${dateFmt.format(Date(dayEndDateMillis))}...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = FreshStockColors.TextSecondary
+                )
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { onPrintPos(dayEndReport) },
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Print to POS Printer", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = { onSharePng(dayEndReport) },
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send as Picture (PNG)", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onSharePdf(dayEndReport) },
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send as PDF", maxLines = 1, softWrap = false)
+                    }
+                }
+
+                HorizontalDivider(color = FreshStockColors.BorderLight)
+
+                fun money(cents: Long): String {
+                    val sign = if (cents < 0) "-" else ""
+                    val absC = abs(cents)
+                    return String.format(Locale.US, "%s%s %d.%02d", sign, currencyCode, absC / 100L, absC % 100L)
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    DayEndSectionBox(
+                        title = "1. SALES",
+                        rows = listOf(
+                            "POS Sales (${dayEndReport.salesCount})" to money(dayEndReport.salesTotalCents),
+                            "Customer Returns (${dayEndReport.customerReturnsCount})" to "-${money(dayEndReport.customerReturnsCents)}",
+                            "Net Sales" to money(dayEndReport.netSalesCents)
+                        ),
+                        accent = FreshStockColors.GreenPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DayEndSectionBox(
+                        title = "2. INVOICES & EXPENSES",
+                        rows = listOf(
+                            "Invoices Received (${dayEndReport.invoicesCount})" to money(dayEndReport.invoicesReceivedCents),
+                            "Invoice Payments" to money(dayEndReport.invoicePaymentsCents),
+                            "Expenses Recorded (${dayEndReport.operatingExpensesCount})" to money(dayEndReport.operatingExpensesCents),
+                            "Expense Payments" to money(dayEndReport.expensePaymentsCents)
+                        ),
+                        accent = FreshStockColors.NavyDark,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DayEndSectionBox(
+                        title = "3. CASHFLOW SUMMARY",
+                        rows = listOf(
+                            "Total Inflow" to money(dayEndReport.cashflowInflowCents),
+                            "Total Outflow" to "-${money(dayEndReport.cashflowOutflowCents)}",
+                            "Net Cashflow" to money(dayEndReport.netCashflowCents)
+                        ),
+                        accent = if (dayEndReport.netCashflowCents >= 0L) FreshStockColors.GreenPrimary else FreshStockColors.BrandBurgundy,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Surface(
+                    color = FreshStockColors.SurfaceMuted,
+                    shape = ContinuousRoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("4. CASHFLOW DETAILS BY PAYMENT METHOD", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                        if (dayEndReport.cashflowDetails.isEmpty()) {
+                            Text("No cashflow movements recorded for ${dayEndReport.reportDateLabel}.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                        } else {
+                            dayEndReport.cashflowDetails.forEach { detail ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${detail.category} (${detail.method})", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "${if (detail.isInflow) "+" else "-"}${money(detail.amountCents)}",
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (detail.isInflow) FreshStockColors.GreenPrimary else FreshStockColors.BrandBurgundy
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DayEndSectionBox(
+    title: String,
+    rows: List<Pair<String, String>>,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = FreshStockColors.SurfaceMuted,
+        shape = ContinuousRoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = accent)
+            HorizontalDivider(color = FreshStockColors.BorderLight)
+            rows.forEach { (label, value) ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                    Text(value, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                }
+            }
         }
     }
 }
@@ -311,17 +590,17 @@ private fun RevenueProfitTrendChartCard(
             ) {
                 Column {
                     Text(
-                        if (showProfit) "Revenue vs Gross Profit Trend" else "Revenue Trend",
+                        if (showProfit) "Revenue vs Net Meat Profit Trend" else "Revenue Trend",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FreshStockColors.NavyDark
                     )
-                    Text("Completed checkout performance across the selected window", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                    Text("Completed sales after batch cost and recorded shrinkage across the selected window", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     ChartLegendDot(FreshStockColors.NavyDark, "Revenue")
                     if (showProfit) {
-                        ChartLegendDot(FreshStockColors.GreenPrimary, "Gross Profit")
+                        ChartLegendDot(FreshStockColors.GreenPrimary, "Net Profit")
                     }
                 }
             }
@@ -367,7 +646,7 @@ private fun RevenueProfitTrendChartCard(
                                 )
                             }
                             if (showProfit) {
-                                val profH = ((b.profitCents.coerceAtLeast(0L) / maxVal) * size.height).coerceIn(0f, size.height)
+                                val profH = ((b.netProfitCents.coerceAtLeast(0L) / maxVal) * size.height).coerceIn(0f, size.height)
                                 val profLeft = centerX + 3.dp.toPx()
                                 if (profH > 0f) {
                                     drawRoundRect(
@@ -544,21 +823,102 @@ private fun CategoryPerformanceBarCard(
 }
 
 @Composable
+private fun MeatProfitWaterfallCard(
+    netSalesCents: Long,
+    customerReturnsCents: Long,
+    batchCostCents: Long,
+    shrinkageLossCents: Long,
+    currencyCode: String
+) {
+    val grossProfitCents = MeatProfitCalculator.grossMeatProfitCents(netSalesCents, batchCostCents, customerReturnsCents)
+    val netProfitCents = MeatProfitCalculator.netMeatProfitCents(netSalesCents, batchCostCents, shrinkageLossCents, customerReturnsCents)
+    val scaleMax = listOf(netSalesCents, batchCostCents, kotlin.math.abs(netProfitCents), shrinkageLossCents, customerReturnsCents)
+        .maxOrNull()?.coerceAtLeast(100L)?.toFloat() ?: 100f
+
+    val steps = buildList {
+        add(Triple("Net Sales", netSalesCents, FreshStockColors.NavyDark))
+        if (customerReturnsCents > 0L) {
+            add(Triple("Customer Returns", -customerReturnsCents, FreshStockColors.ErrorRed))
+        }
+        add(Triple("Batch Cost Sold", -batchCostCents, FreshStockColors.TextSecondary))
+        add(Triple("Gross Meat Profit", grossProfitCents, FreshStockColors.GreenTeal))
+        add(Triple("Shrinkage & Trim Loss", -shrinkageLossCents, FreshStockColors.WarningAmber))
+        add(Triple("Net Meat Profit", netProfitCents, if (netProfitCents < 0L) FreshStockColors.ErrorRed else FreshStockColors.GreenPrimary))
+    }
+
+    Card(
+        shape = ContinuousRoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Meat Profit Breakdown",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = FreshStockColors.NavyDark
+            )
+            Text(
+                "How gross sales turn into true net meat profit after batch costs, returns, spoilage, and trim loss",
+                style = MaterialTheme.typography.bodySmall,
+                color = FreshStockColors.TextSecondary
+            )
+            steps.forEach { (label, amount, color) ->
+                val ratio = (kotlin.math.abs(amount) / scaleMax).coerceIn(0.02f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label, fontWeight = FontWeight.SemiBold, color = FreshStockColors.NavyDark)
+                        val sign = if (amount < 0L) "-" else ""
+                        Text(
+                            "$sign$currencyCode %.2f".format(Locale.US, kotlin.math.abs(amount) / 100.0),
+                            fontWeight = FontWeight.Bold,
+                            color = color
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(ContinuousRoundedCornerShape(999.dp))
+                            .background(FreshStockColors.SurfaceMuted)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(ratio)
+                                .fillMaxHeight()
+                                .clip(ContinuousRoundedCornerShape(999.dp))
+                                .background(color)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MostPerformingProductsCard(
     productSales: List<ProductSalesReportRow>,
+    productShrinkage: Map<String, ProductShrinkageRow>,
     metric: PerformerMetric,
     showProfit: Boolean,
     currencyCode: String
 ) {
+    fun netProfitFor(r: ProductSalesReportRow): Long {
+        val shrink = productShrinkage[r.productId]?.shrinkageCostCents ?: 0L
+        return r.totalSalesCents - r.totalFifoCostCents - shrink
+    }
     fun scoreFor(r: ProductSalesReportRow): Double = when (metric) {
+        PerformerMetric.NET_PROFIT -> netProfitFor(r).toDouble()
         PerformerMetric.PROFIT -> (r.totalSalesCents - r.totalFifoCostCents).toDouble()
         PerformerMetric.REVENUE -> r.totalSalesCents.toDouble()
         PerformerMetric.SALES_COUNT -> r.saleCount.toDouble()
         PerformerMetric.VOLUME -> r.totalBaseQty.toDouble()
-        PerformerMetric.MARGIN_PCT -> if (r.totalSalesCents > 0L) ((r.totalSalesCents - r.totalFifoCostCents) * 100.0) / r.totalSalesCents else 0.0
+        PerformerMetric.MARGIN_PCT -> if (r.totalSalesCents > 0L) (netProfitFor(r) * 100.0) / r.totalSalesCents else 0.0
     }
 
-    val ranked = remember(productSales, metric) {
+    val ranked = remember(productSales, productShrinkage, metric) {
         productSales.sortedByDescending { scoreFor(it) }
     }
     val topScore = ranked.maxOfOrNull { max(scoreFor(it), 0.0) }?.coerceAtLeast(1.0) ?: 1.0
@@ -573,12 +933,12 @@ private fun MostPerformingProductsCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text(
-                        "Most Performing Products by ${metric.label}",
+                        "Most Performing Cuts by ${metric.label}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FreshStockColors.NavyDark
                     )
-                    Text("Visual comparison across ${ranked.size} sold cuts (top performer = 100% bar)", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
+                    Text("Per-cut profit, yield cost/kg, and shrinkage impact across ${ranked.size} sold cuts", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                 }
             }
 
@@ -586,18 +946,23 @@ private fun MostPerformingProductsCard(
                 EmptyChartPlaceholder("No product performance data recorded in this period.")
             } else {
                 ranked.forEachIndexed { idx, row ->
-                    val profitCents = row.totalSalesCents - row.totalFifoCostCents
-                    val marginPct = if (row.totalSalesCents > 0L) (profitCents * 100.0) / row.totalSalesCents else 0.0
+                    val shrinkCents = productShrinkage[row.productId]?.shrinkageCostCents ?: 0L
+                    val grossProfitCents = row.totalSalesCents - row.totalFifoCostCents
+                    val netProfitCents = grossProfitCents - shrinkCents
+                    val displayProfitCents = if (metric == PerformerMetric.PROFIT) grossProfitCents else netProfitCents
+                    val marginPct = MeatProfitCalculator.marginPercent(displayProfitCents, row.totalSalesCents)
                     val valueScore = max(scoreFor(row), 0.0)
                     val ratio = (valueScore / topScore).toFloat().coerceIn(0.03f, 1f)
                     val primaryText = when (metric) {
-                        PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, profitCents / 100.0)
+                        PerformerMetric.NET_PROFIT -> "$currencyCode %.2f".format(Locale.US, netProfitCents / 100.0)
+                        PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, grossProfitCents / 100.0)
                         PerformerMetric.REVENUE -> "$currencyCode %.2f".format(Locale.US, row.totalSalesCents / 100.0)
                         PerformerMetric.SALES_COUNT -> "${row.saleCount} sales"
                         PerformerMetric.VOLUME -> UomConverter.formatBaseQty(row.totalBaseQty, row.baseUom)
                         PerformerMetric.MARGIN_PCT -> "%.1f%%".format(Locale.US, marginPct)
                     }
                     val barColor = if (idx == 0) FreshStockColors.GreenPrimary else if (idx == 1) FreshStockColors.NavyDark else FreshStockColors.GreenTeal
+                    val isWeightCut = row.baseUom.equals("KG", ignoreCase = true) && row.totalBaseQty > 0L
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -629,12 +994,26 @@ private fun MostPerformingProductsCard(
                                             append("${row.saleCount} sales • ${UomConverter.formatBaseQty(row.totalBaseQty, row.baseUom)}")
                                             append(" • Rev $currencyCode %.2f".format(Locale.US, row.totalSalesCents / 100.0))
                                             if (showProfit) {
-                                                append(" • Profit $currencyCode %.2f (%.1f%%)".format(Locale.US, profitCents / 100.0, marginPct))
+                                                append(" • Net $currencyCode %.2f (%.1f%%)".format(Locale.US, netProfitCents / 100.0, marginPct))
+                                                if (shrinkCents > 0L) {
+                                                    append(" • Shrink -$currencyCode %.2f".format(Locale.US, shrinkCents / 100.0))
+                                                }
+                                                if (isWeightCut) {
+                                                    val costPerKg = MeatProfitCalculator.perKgCents(row.totalFifoCostCents, row.totalBaseQty)
+                                                    val sellPerKg = MeatProfitCalculator.perKgCents(row.totalSalesCents, row.totalBaseQty)
+                                                    val profitPerKg = MeatProfitCalculator.perKgCents(netProfitCents, row.totalBaseQty)
+                                                    append(" • Cost %.2f/kg • Sell %.2f/kg • Profit %.2f/kg".format(
+                                                        Locale.US,
+                                                        costPerKg / 100.0,
+                                                        sellPerKg / 100.0,
+                                                        profitPerKg / 100.0
+                                                    ))
+                                                }
                                             }
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = FreshStockColors.TextSecondary,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
@@ -681,7 +1060,7 @@ private fun MostPerformingCategoriesCard(
     modifier: Modifier = Modifier
 ) {
     fun scoreFor(c: CategoryBreakdownRow): Double = when (metric) {
-        PerformerMetric.PROFIT -> (c.salesCents - c.fifoCostCents).toDouble()
+        PerformerMetric.NET_PROFIT, PerformerMetric.PROFIT -> (c.salesCents - c.fifoCostCents).toDouble()
         PerformerMetric.REVENUE -> c.salesCents.toDouble()
         PerformerMetric.SALES_COUNT -> c.saleCount.toDouble()
         PerformerMetric.VOLUME -> c.qtyBaseMilli.toDouble()
@@ -706,7 +1085,7 @@ private fun MostPerformingCategoriesCard(
                     val marginPct = if (cat.salesCents > 0L) (profit * 100.0) / cat.salesCents else 0.0
                     val ratio = (max(scoreFor(cat), 0.0) / topScore).toFloat().coerceIn(0.04f, 1f)
                     val headline = when (metric) {
-                        PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, profit / 100.0)
+                        PerformerMetric.NET_PROFIT, PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, profit / 100.0)
                         PerformerMetric.REVENUE -> "$currencyCode %.2f".format(Locale.US, cat.salesCents / 100.0)
                         PerformerMetric.SALES_COUNT -> "${cat.saleCount} sales"
                         PerformerMetric.VOLUME -> UomConverter.formatBaseQty(cat.qtyBaseMilli, cat.baseUom)
@@ -743,7 +1122,7 @@ private fun MostPerformingStaffCard(
     modifier: Modifier = Modifier
 ) {
     fun scoreFor(s: CashierPerformanceRow): Double = when (metric) {
-        PerformerMetric.PROFIT -> (s.totalRevenueCents - s.totalCogsCents).toDouble()
+        PerformerMetric.NET_PROFIT, PerformerMetric.PROFIT -> (s.totalRevenueCents - s.totalCogsCents).toDouble()
         PerformerMetric.REVENUE, PerformerMetric.VOLUME -> s.totalRevenueCents.toDouble()
         PerformerMetric.SALES_COUNT -> s.txCount.toDouble()
         PerformerMetric.MARGIN_PCT -> if (s.totalRevenueCents > 0L) ((s.totalRevenueCents - s.totalCogsCents) * 100.0) / s.totalRevenueCents else 0.0
@@ -767,7 +1146,7 @@ private fun MostPerformingStaffCard(
                     val marginPct = if (row.totalRevenueCents > 0L) (profit * 100.0) / row.totalRevenueCents else 0.0
                     val ratio = (max(scoreFor(row), 0.0) / topScore).toFloat().coerceIn(0.04f, 1f)
                     val headline = when (metric) {
-                        PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, profit / 100.0)
+                        PerformerMetric.NET_PROFIT, PerformerMetric.PROFIT -> "$currencyCode %.2f".format(Locale.US, profit / 100.0)
                         PerformerMetric.SALES_COUNT -> "${row.txCount} checkouts"
                         PerformerMetric.MARGIN_PCT -> "%.1f%%".format(Locale.US, marginPct)
                         else -> "$currencyCode %.2f".format(Locale.US, row.totalRevenueCents / 100.0)
@@ -824,7 +1203,7 @@ private fun StockValuationComparisonChartCard(
             ) {
                 Column {
                     Text(
-                        if (showCostAndProfit) "Inventory Retail Value vs FIFO Cost Graph" else "Stock On-Hand Graph",
+                        if (showCostAndProfit) "Inventory Retail Value vs Batch Cost Graph" else "Stock On-Hand Graph",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FreshStockColors.NavyDark
@@ -833,7 +1212,7 @@ private fun StockValuationComparisonChartCard(
                 }
                 if (showCostAndProfit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        ChartLegendDot(FreshStockColors.NavyDark, "FIFO Cost")
+                        ChartLegendDot(FreshStockColors.NavyDark, "Batch Cost")
                         ChartLegendDot(FreshStockColors.GreenPrimary, "Retail Value")
                     }
                 }

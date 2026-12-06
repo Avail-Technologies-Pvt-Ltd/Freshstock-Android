@@ -3,6 +3,7 @@ package com.freshstock.pos.di
 import android.content.Context
 import com.freshstock.pos.data.local.FreshStockDatabase
 import com.freshstock.pos.data.local.dao.CatalogDao
+import com.freshstock.pos.data.local.dao.ExpenseDao
 import com.freshstock.pos.data.local.dao.InventoryDao
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.dao.SalesDao
@@ -25,4 +26,5 @@ object AppModule {
     @Provides fun provideInventoryDao(db: FreshStockDatabase): InventoryDao = db.inventoryDao()
     @Provides fun provideSalesDao(db: FreshStockDatabase): SalesDao = db.salesDao()
     @Provides fun provideReportsDao(db: FreshStockDatabase): ReportsDao = db.reportsDao()
+    @Provides fun provideExpenseDao(db: FreshStockDatabase): ExpenseDao = db.expenseDao()
 }

@@ -1,11 +1,14 @@
 package com.freshstock.pos.printing
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.FileProvider
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,15 +24,37 @@ data class PoPrintLine(
 
 object StockExportHelper {
     /**
-     * Shares CSV content via Android's standard share sheet / Downloads / Email / Files apps.
+     * Writes an actual UTF-8 .csv document to the app's FileProvider cache directory
+     * and shares it as a file attachment (EXTRA_STREAM) so WhatsApp, Email, and Drive
+     * receive a downloadable CSV file rather than raw pasted text.
      */
     fun shareCsvContent(context: Context, title: String, csvText: String) {
+        val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val safeName = title
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_')
+            .ifBlank { "freshstock_export" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val csvFile = File(exportsDir, "${safeName}_$stamp.csv")
+        csvFile.writeText(csvText, Charsets.UTF_8)
+
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            csvFile
+        )
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/csv"
             putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, csvText)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(title, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Export $title"))
+        val chooser = Intent.createChooser(intent, "Share CSV: $title").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
     }
 
     /**
@@ -78,7 +103,7 @@ object StockExportHelper {
             <body>
               <div class="header">
                 <div>
-                  <div class="title">${escapeHtml(companyName)} — Purchase Reorder Order</div>
+                  <div class="title">${escapeHtml(companyName)} - Purchase Reorder Order</div>
                   <div class="meta">Branch: ${escapeHtml(branchName)} &bull; Supplier Scope: ${escapeHtml(supplierFilterLabel)}</div>
                 </div>
                 <div class="meta" style="text-align:right;">

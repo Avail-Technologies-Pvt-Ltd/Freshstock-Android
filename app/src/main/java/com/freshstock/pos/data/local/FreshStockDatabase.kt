@@ -8,10 +8,12 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.freshstock.pos.data.local.dao.CatalogDao
+import com.freshstock.pos.data.local.dao.ExpenseDao
 import com.freshstock.pos.data.local.dao.InventoryDao
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.dao.SalesDao
 import com.freshstock.pos.data.local.entity.AdjustmentReasonEntity
+import com.freshstock.pos.data.local.entity.AlertDismissalEntity
 import com.freshstock.pos.data.local.entity.BatchAdjustmentEntity
 import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.CreditNoteEntity
@@ -19,6 +21,9 @@ import com.freshstock.pos.data.local.entity.CreditNoteItemEntity
 import com.freshstock.pos.data.local.entity.CurrencyEntity
 import com.freshstock.pos.data.local.entity.DepartmentEntity
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
+import com.freshstock.pos.data.local.entity.ExpenseCategoryEntity
+import com.freshstock.pos.data.local.entity.ExpenseEntity
+import com.freshstock.pos.data.local.entity.ExpensePaymentEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.MassUnitEntity
@@ -74,7 +79,11 @@ import java.io.File
         PaymentEntity::class,
         PrintJobEntity::class,
         LocalBackupEntity::class,
-        SyncOutboxEntity::class
+        SyncOutboxEntity::class,
+        ExpenseCategoryEntity::class,
+        ExpenseEntity::class,
+        ExpensePaymentEntity::class,
+        AlertDismissalEntity::class
     ],
     version = FreshStockDatabase.CURRENT_SCHEMA_VERSION,
     exportSchema = true
@@ -84,10 +93,11 @@ abstract class FreshStockDatabase : RoomDatabase() {
     abstract fun inventoryDao(): InventoryDao
     abstract fun salesDao(): SalesDao
     abstract fun reportsDao(): ReportsDao
+    abstract fun expenseDao(): ExpenseDao
 
     companion object {
         const val DB_NAME = "freshstock_pos.db"
-        const val CURRENT_SCHEMA_VERSION = 5
+        const val CURRENT_SCHEMA_VERSION = 7
 
         /**
          * Builds the Room database safely:
@@ -108,7 +118,7 @@ abstract class FreshStockDatabase : RoomDatabase() {
             )
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .addMigrations(*DatabaseMigrations.ALL)
-                // Intentionally NO fallbackToDestructiveMigration() — local data must never be wiped!
+                // Intentionally NO fallbackToDestructiveMigration() - local data must never be wiped!
                 .build()
         }
     }
@@ -434,7 +444,127 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE device_config ADD COLUMN owner_name TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN owner_email TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN tax_number TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN subscription_ends_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN grace_period_days INTEGER NOT NULL DEFAULT 30")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN last_portal_ping_at INTEGER")
+            db.execSQL("ALTER TABLE device_config ADD COLUMN portal_registered INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE device_config ADD COLUMN branch_address TEXT NOT NULL DEFAULT ''")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `expense_categories` (
+                    `id` TEXT NOT NULL,
+                    `company_id` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `description` TEXT NOT NULL,
+                    `is_active` INTEGER NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `expenses` (
+                    `id` TEXT NOT NULL,
+                    `company_id` TEXT NOT NULL,
+                    `branch_id` TEXT NOT NULL,
+                    `item` TEXT NOT NULL,
+                    `category_id` TEXT,
+                    `category_name` TEXT NOT NULL,
+                    `vendor` TEXT NOT NULL,
+                    `total_amount_cents` INTEGER NOT NULL,
+                    `amount_paid_cents` INTEGER NOT NULL,
+                    `status` TEXT NOT NULL,
+                    `expense_date` INTEGER NOT NULL,
+                    `notes` TEXT NOT NULL,
+                    `is_recurring` INTEGER NOT NULL,
+                    `recurrence_frequency` TEXT NOT NULL,
+                    `recurrence_interval_days` INTEGER NOT NULL,
+                    `next_due_date` INTEGER,
+                    `auto_mark_paid` INTEGER NOT NULL,
+                    `default_payment_method` TEXT NOT NULL,
+                    `parent_expense_id` TEXT,
+                    `created_by` TEXT NOT NULL,
+                    `created_at` INTEGER NOT NULL,
+                    `updated_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_expenses_category_id` ON `expenses` (`category_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_expenses_expense_date` ON `expenses` (`expense_date`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_expenses_next_due_date` ON `expenses` (`next_due_date`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `expense_payments` (
+                    `id` TEXT NOT NULL,
+                    `expense_id` TEXT NOT NULL,
+                    `amount_cents` INTEGER NOT NULL,
+                    `method` TEXT NOT NULL,
+                    `reference` TEXT NOT NULL,
+                    `paid_at` INTEGER NOT NULL,
+                    `created_by` TEXT NOT NULL,
+                    PRIMARY KEY(`id`),
+                    FOREIGN KEY(`expense_id`) REFERENCES `expenses`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_expense_payments_expense_id` ON `expense_payments` (`expense_id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_expense_payments_paid_at` ON `expense_payments` (`paid_at`)")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `alert_dismissals` (
+                    `alert_key` TEXT NOT NULL,
+                    `alert_type` TEXT NOT NULL,
+                    `dismissed_at` INTEGER NOT NULL,
+                    PRIMARY KEY(`alert_key`)
+                )
+                """.trimIndent()
+            )
+
+            val now = System.currentTimeMillis()
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO mass_units (code, label, grams_per_unit, is_default_pos, is_active, updated_at)
+                VALUES ('PIECE', 'Piece (PCS)', 1000.0, 0, 1, $now)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO expense_categories (id, company_id, name, description, is_active, updated_at)
+                VALUES
+                    ('exp-cat-utils', 'default', 'Utilities', 'Power, water, and generator fuel', 1, $now),
+                    ('exp-cat-rent', 'default', 'Rent & Lease', 'Shop and cold-room rent', 1, $now),
+                    ('exp-cat-fuel', 'default', 'Cold Chain & Transport', 'Delivery fuel and refrigeration upkeep', 1, $now),
+                    ('exp-cat-wages', 'default', 'Wages & Salaries', 'Staff wages and casual labour', 1, $now),
+                    ('exp-cat-pack', 'default', 'Packaging & Supplies', 'Bags, trays, labels, and cleaning supplies', 1, $now),
+                    ('exp-cat-maint', 'default', 'Maintenance & Repairs', 'Bandsaw blades, scales, and equipment service', 1, $now)
+                """.trimIndent()
+            )
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(
+        MIGRATION_1_2,
+        MIGRATION_2_3,
+        MIGRATION_3_4,
+        MIGRATION_4_5,
+        MIGRATION_5_6,
+        MIGRATION_6_7
+    )
 }
 
 /**

@@ -46,11 +46,19 @@ import com.freshstock.pos.data.local.dao.ProductSalesReportRow
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.dao.SaleItemWithHeaderRow
 import com.freshstock.pos.data.local.dao.SalesKpiSummaryRow
+import com.freshstock.pos.data.local.dao.ShrinkageLossSummaryRow
+import com.freshstock.pos.data.local.entity.AlertDismissalEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.data.local.entity.SaleEntity
+import com.freshstock.pos.domain.fifo.MeatProfitCalculator
 import com.freshstock.pos.domain.fifo.UomConverter
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
+import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.AlertsChartTableCard
+import com.freshstock.pos.ui.components.FreshAlertItem
+import com.freshstock.pos.ui.components.buildFreshAlerts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
@@ -60,12 +68,19 @@ import java.util.Locale
 @Composable
 fun DashboardPane(
     operatorName: String,
+    companyName: String = "FreshStock POS",
+    branchName: String = "Main Branch",
     permissions: RolePermissions,
     currencyCode: String,
+    subscriptionSnapshot: SubscriptionSnapshot,
     kpi: SalesKpiSummaryRow,
+    shrinkageSummary: ShrinkageLossSummaryRow = ShrinkageLossSummaryRow(0L, 0L, 0L, 0L),
+    customerReturnsCents: Long = 0L,
     valuations: List<ProductStockValuationRow>,
     products: List<ProductEntity>,
     batches: List<InventoryBatchEntity>,
+    dismissedAlerts: List<AlertDismissalEntity> = emptyList(),
+    expiryWarningDays: Int = 7,
     paymentBreakdown: List<PaymentBreakdownRow>,
     productSales: List<ProductSalesReportRow>,
     recentSales: List<SaleEntity>,
@@ -73,9 +88,22 @@ fun DashboardPane(
     onOpenPos: () -> Unit,
     onOpenInvoices: () -> Unit,
     onOpenStock: () -> Unit,
-    onSyncNow: () -> Unit
+    onSyncNow: () -> Unit,
+    onOpenSubscriptionSettings: () -> Unit = {},
+    onDismissAlert: (FreshAlertItem) -> Unit = {},
+    onRestoreDismissedAlerts: () -> Unit = {}
 ) {
     val valuationMap = remember(valuations) { valuations.associateBy { it.productId } }
+    val dismissedKeys = remember(dismissedAlerts) { dismissedAlerts.map { it.alertKey }.toSet() }
+    val activeAlerts = remember(products, valuations, batches, expiryWarningDays, dismissedKeys) {
+        buildFreshAlerts(
+            products = products,
+            valuations = valuations,
+            batches = batches,
+            expiryWarningDays = expiryWarningDays,
+            dismissedKeys = dismissedKeys
+        )
+    }
     val lowStockProducts = remember(products, valuationMap) {
         products.filter { prod ->
             val onHand = valuationMap[prod.id]?.qtyOnHandMilli ?: 0L
@@ -84,7 +112,14 @@ fun DashboardPane(
     }
     val activeBatchCount = remember(batches) { batches.count { it.status == "ACTIVE" && it.remainingBaseQty > 0L } }
     val totalStockCost = remember(valuations) { valuations.sumOf { it.stockCostValueCents } }
-    val profitCents = kpi.netSalesCents - kpi.fifoCogsCents
+    val shrinkageCents = shrinkageSummary.netShrinkageCostCents
+    val netProfitCents = MeatProfitCalculator.netMeatProfitCents(
+        netSalesCents = kpi.netSalesCents,
+        batchCostCents = kpi.fifoCogsCents,
+        shrinkageLossCents = shrinkageCents,
+        customerReturnsCents = customerReturnsCents
+    )
+    val netMarginPct = MeatProfitCalculator.marginPercent(netProfitCents, kpi.netSalesCents)
 
     val scrollState = rememberScrollState()
     Column(
@@ -138,6 +173,49 @@ fun DashboardPane(
             }
         }
 
+        // Subscription Status Strip
+        val expDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+        val (subCardBg, subCardFg, subCardMsg) = when (subscriptionSnapshot.status) {
+            SubscriptionStatus.ACTIVE -> Triple(
+                FreshStockColors.GreenSoft,
+                FreshStockColors.GreenPrimary,
+                "Subscription Active • Expires ${expDateFmt.format(Date(subscriptionSnapshot.expiresAtMs))} (${subscriptionSnapshot.daysRemaining} day(s) left)"
+            )
+            SubscriptionStatus.GRACE -> Triple(
+                FreshStockColors.WarningSoft,
+                FreshStockColors.WarningAmber,
+                "Subscription Expired - 1-Month Grace Period Active • ${subscriptionSnapshot.graceDaysRemaining} day(s) before Read-Only (Grace ends ${expDateFmt.format(Date(subscriptionSnapshot.graceEndsAtMs))})"
+            )
+            SubscriptionStatus.READ_ONLY -> Triple(
+                FreshStockColors.ErrorSoft,
+                FreshStockColors.ErrorRed,
+                "Read-Only Mode - Subscription & 1-month grace window ended on ${expDateFmt.format(Date(subscriptionSnapshot.graceEndsAtMs))}. Ping Portal or activate a token key."
+            )
+        }
+        Surface(
+            color = subCardBg,
+            shape = ContinuousRoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, subCardFg.copy(alpha = 0.3f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = subCardMsg,
+                    color = FreshStockColors.NavyDark,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp)
+                )
+                OutlinedButton(onClick = onOpenSubscriptionSettings) {
+                    Text(if (subscriptionSnapshot.status == SubscriptionStatus.ACTIVE) "License Details" else "Renew / Sync")
+                }
+            }
+        }
+
         // Top 4 KPI Frosted Cards
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             DashKpiCard(
@@ -148,18 +226,18 @@ fun DashboardPane(
                 modifier = Modifier.weight(1f)
             )
             DashKpiCard(
-                label = if (permissions.canSeeProfitAndCost) "GROSS PROFIT (FIFO)" else "ACTIVE BATCHES",
+                label = if (permissions.canSeeProfitAndCost) "NET MEAT PROFIT" else "ACTIVE BATCHES",
                 value = if (permissions.canSeeProfitAndCost) {
-                    "$currencyCode %.2f".format(Locale.US, profitCents / 100.0)
+                    "$currencyCode %.2f".format(Locale.US, netProfitCents / 100.0)
                 } else {
                     "$activeBatchCount"
                 },
                 sub = if (permissions.canSeeProfitAndCost) {
-                    "COGS: $currencyCode %.2f".format(Locale.US, kpi.fifoCogsCents / 100.0)
+                    "%.1f%% net • Shrink: $currencyCode %.2f".format(Locale.US, netMarginPct, shrinkageCents / 100.0)
                 } else {
-                    "Oldest FIFO batches active"
+                    "Active meat batches in stock"
                 },
-                accent = FreshStockColors.GreenPrimary,
+                accent = if (permissions.canSeeProfitAndCost && netProfitCents < 0L) FreshStockColors.ErrorRed else FreshStockColors.GreenPrimary,
                 modifier = Modifier.weight(1f)
             )
             DashKpiCard(
@@ -169,20 +247,31 @@ fun DashboardPane(
                 } else {
                     "${products.size}"
                 },
-                sub = "$activeBatchCount FIFO batches on hand",
+                sub = "$activeBatchCount active batches on hand",
                 accent = FreshStockColors.GreenTeal,
                 modifier = Modifier.weight(1f)
             )
             DashKpiCard(
-                label = "LOW STOCK ALERTS",
-                value = "${lowStockProducts.size}",
-                sub = if (lowStockProducts.isEmpty()) "All cuts healthy" else "Reorder needed soon",
-                accent = if (lowStockProducts.isEmpty()) FreshStockColors.GreenPrimary else FreshStockColors.WarningAmber,
+                label = "EXPIRY & STOCK ALERTS",
+                value = "${activeAlerts.size}",
+                sub = if (activeAlerts.isEmpty()) "All cuts & batches healthy" else "${lowStockProducts.size} low stock | ${activeAlerts.count { it.kind.name == "EXPIRY" }} expiring",
+                accent = if (activeAlerts.isEmpty()) FreshStockColors.GreenPrimary else FreshStockColors.WarningAmber,
                 modifier = Modifier.weight(1f)
             )
         }
 
-        // Main 2-Column CoachPro Body (no nested LazyColumns — whole Dashboard scrolls smoothly)
+        // Expiry & Stock Alerts Chart-Like Table with Delete & WhatsApp Forwarding
+        AlertsChartTableCard(
+            companyName = companyName,
+            branchName = branchName,
+            alerts = activeAlerts,
+            dismissedCount = dismissedAlerts.size,
+            expiryWarningDays = expiryWarningDays,
+            onDismissAlert = onDismissAlert,
+            onRestoreDismissed = onRestoreDismissedAlerts
+        )
+
+        // Main 2-Column CoachPro Body (no nested LazyColumns - whole Dashboard scrolls smoothly)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -248,8 +337,20 @@ fun DashboardPane(
                                             color = FreshStockColors.GreenPrimary
                                         )
                                         if (permissions.canSeeProfitAndCost) {
+                                            val rowSub = if (soldRow != null) {
+                                                val rowProfit = soldRow.totalSalesCents - soldRow.totalFifoCostCents
+                                                val rowMargin = MeatProfitCalculator.marginPercent(rowProfit, soldRow.totalSalesCents)
+                                                "Profit: $currencyCode %.2f (%.0f%%) • Stock: $currencyCode %.2f".format(
+                                                    Locale.US,
+                                                    rowProfit / 100.0,
+                                                    rowMargin,
+                                                    row.stockCostValueCents / 100.0
+                                                )
+                                            } else {
+                                                "Cost val: $currencyCode %.2f".format(Locale.US, row.stockCostValueCents / 100.0)
+                                            }
                                             Text(
-                                                "Cost val: $currencyCode %.2f".format(Locale.US, row.stockCostValueCents / 100.0),
+                                                rowSub,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = FreshStockColors.TextSecondary
                                             )

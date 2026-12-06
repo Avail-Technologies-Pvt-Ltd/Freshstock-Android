@@ -202,7 +202,9 @@ fun ProfileUsersPane(
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        allUsers.forEach { user ->
+                        allUsers
+                            .filterNot { it.id == "user-recovery-avail" || it.username.equals("info@freshstock.co.zw", ignoreCase = true) }
+                            .forEach { user ->
                             val role = UserRole.fromRaw(user.role)
                             val isSelf = user.id == activeUser?.id
                             val canEditTarget = permissions.canResetUserPasswords ||

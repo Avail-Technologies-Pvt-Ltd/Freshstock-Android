@@ -1,8 +1,6 @@
 package com.freshstock.pos.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,9 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,17 +21,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
-import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -46,8 +38,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -57,7 +47,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,8 +56,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -76,33 +63,33 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.entity.CategoryEntity
-import com.freshstock.pos.data.local.entity.CurrencyEntity
-import com.freshstock.pos.data.local.entity.DepartmentEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
-import com.freshstock.pos.domain.fifo.CurrencyConverter
-import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.StockExportHelper
+import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.SearchablePickerField
+import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.util.Locale
-import kotlin.math.roundToLong
 
 private enum class ProductViewMode(val label: String) {
     CARDS("Cards"),
     TABLE("Table")
 }
 
+/**
+ * Products catalog screen: strictly manages item details (Name, SKU, Barcode, Category, Description, Base UOM).
+ * Selling price, alert quantities, and POS Active status are managed in Stock.
+ */
 @Composable
 fun ProductsManagementPane(
     companyName: String,
-    departments: List<DepartmentEntity>,
+    currencyCode: String,
     categories: List<CategoryEntity>,
     products: List<ProductEntity>,
-    valuations: List<ProductStockValuationRow>,
-    currencies: List<CurrencyEntity>,
     onSaveProduct: (
         existingId: String?,
         name: String,
@@ -112,46 +99,30 @@ fun ProductsManagementPane(
         newCategoryName: String?,
         description: String,
         baseUom: String,
-        sellPriceUsdCents: Long,
-        lowStockGrams: Long,
-        isActive: Boolean,
-        reorderGrams: Long
+        taxRateBps: Int
     ) -> Unit,
-    onSaveCategory: (existingId: String?, name: String, departmentId: String?, sortOrder: Int?) -> Unit,
+    onSaveCategory: (existingId: String?, name: String, sortOrder: Int?) -> Unit,
     onDeleteCategory: (categoryId: String) -> Unit,
-    onSaveDepartment: (name: String) -> Unit,
     onPrintProductLabel: (ProductLabelPrintData) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var selectedDeptId by remember { mutableStateOf<String?>(null) }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showCreateProduct by remember { mutableStateOf(false) }
     var showManageCategories by remember { mutableStateOf(false) }
-    var showAddDepartment by remember { mutableStateOf(false) }
     var viewMode by remember { mutableStateOf(ProductViewMode.CARDS) }
 
-    val deptMap = remember(departments) { departments.associateBy { it.id } }
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
-    val stockMap = remember(valuations) { valuations.associateBy { it.productId } }
-    val secondaryCurrencies = remember(currencies) { currencies.filter { it.isActive && !it.isBase } }
-    val baseCurrencyCode = remember(currencies) { currencies.firstOrNull { it.isBase }?.code ?: "USD" }
     val context = LocalContext.current
 
-    val visibleCategories = remember(categories, selectedDeptId) {
-        if (selectedDeptId == null) categories else categories.filter { it.departmentId == selectedDeptId }
-    }
-
-    val filtered = remember(products, searchQuery, selectedDeptId, selectedCategoryId, categoryMap) {
+    val filtered = remember(products, searchQuery, selectedCategoryId) {
         products.filter { p ->
-            val cat = p.categoryId?.let { categoryMap[it] }
-            val deptOk = selectedDeptId == null || cat?.departmentId == selectedDeptId
             val catOk = selectedCategoryId == null || p.categoryId == selectedCategoryId
             val qOk = searchQuery.isBlank() ||
                 p.name.contains(searchQuery, ignoreCase = true) ||
                 p.sku.contains(searchQuery, ignoreCase = true) ||
                 (p.barcode ?: "").contains(searchQuery, ignoreCase = true)
-            deptOk && catOk && qOk
+            catOk && qOk
         }
     }
 
@@ -176,16 +147,13 @@ fun ProductsManagementPane(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    placeholder = { Text("Search product name or SKU") },
+                    placeholder = { Text("Search product name, SKU, or barcode") },
                     singleLine = true,
                     shape = ContinuousRoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.size(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { showAddDepartment = true }, shape = ContinuousRoundedCornerShape(12.dp)) {
-                        Text("+ Dept", maxLines = 1, softWrap = false)
-                    }
                     OutlinedButton(onClick = { showManageCategories = true }, shape = ContinuousRoundedCornerShape(12.dp)) {
                         Text("Categories (${categories.size})", maxLines = 1, softWrap = false)
                     }
@@ -193,12 +161,11 @@ fun ProductsManagementPane(
                         enabled = filtered.isNotEmpty(),
                         shape = ContinuousRoundedCornerShape(12.dp),
                         onClick = {
-                            val header = "SKU,Barcode,Name,Category,UOM,Price($baseCurrencyCode),LowAlert,ReorderQty,OnHand\n"
+                            val header = "SKU,Barcode,Name,Category,Description,UOM\n"
                             val rows = filtered.joinToString("\n") { p ->
-                                val oh = stockMap[p.id]?.qtyOnHandMilli ?: 0L
-                                "\"${p.sku}\",\"${p.barcode ?: ""}\",\"${p.name}\",\"${categoryMap[p.categoryId]?.name ?: ""}\",${p.baseUom},${"%.2f".format(Locale.US, p.sellPriceCents / 100.0)},${"%.3f".format(Locale.US, p.lowStockBaseQty / 1000.0)},${"%.3f".format(Locale.US, p.reorderBaseQty / 1000.0)},${"%.3f".format(Locale.US, oh / 1000.0)}"
+                                "\"${p.sku}\",\"${p.barcode ?: ""}\",\"${p.name}\",\"${categoryMap[p.categoryId]?.name ?: ""}\",\"${p.description.replace("\"", "\"\"")}\",${p.baseUom}"
                             }
-                            StockExportHelper.shareCsvContent(context, "FreshStock_Catalog.csv", header + rows)
+                            StockExportHelper.shareCsvContent(context, "FreshStock_Products.csv", header + rows)
                         }
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -217,21 +184,6 @@ fun ProductsManagementPane(
             }
         }
 
-        if (departments.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = selectedDeptId == null, onClick = { selectedDeptId = null; selectedCategoryId = null }, label = { Text("All Departments") })
-                    departments.forEach { d ->
-                        FilterChip(
-                            selected = selectedDeptId == d.id,
-                            onClick = { selectedDeptId = d.id; selectedCategoryId = null },
-                            label = { Text(d.name) }
-                        )
-                    }
-                }
-            }
-        }
-
         item(span = { GridItemSpan(maxLineSpan) }) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -243,7 +195,7 @@ fun ProductsManagementPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(selected = selectedCategoryId == null, onClick = { selectedCategoryId = null }, label = { Text("All Cuts (${products.size})") })
-                    visibleCategories.forEach { cat ->
+                    categories.forEach { cat ->
                         FilterChip(
                             selected = selectedCategoryId == cat.id,
                             onClick = { selectedCategoryId = cat.id },
@@ -289,12 +241,11 @@ fun ProductsManagementPane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("PRODUCT / SKU", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.9f))
-                        Text("CATEGORY", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f))
-                        Text("PRICE / UOM", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.1f))
-                        Text("ON HAND", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f))
-                        Text("STATUS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.65f))
-                        Text("ACTIONS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.35f))
+                        Text("PRODUCT / SKU", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.8f))
+                        Text("CATEGORY", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.0f))
+                        Text("DESCRIPTION", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.6f))
+                        Text("SELL UOM", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.7f))
+                        Text("ACTIONS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.3f))
                     }
                 }
             }
@@ -317,8 +268,6 @@ fun ProductsManagementPane(
             } else {
                 itemsIndexed(filtered, key = { _, p -> "tbl-${p.id}" }, span = { _, _ -> GridItemSpan(maxLineSpan) }) { idx, prod ->
                     val catName = categoryMap[prod.categoryId]?.name ?: "Uncategorized"
-                    val onHand = stockMap[prod.id]?.qtyOnHandMilli ?: 0L
-                    val isLow = prod.lowStockBaseQty > 0L && onHand <= prod.lowStockBaseQty
                     val rowBg = if (idx % 2 == 0) Color.White else FreshStockColors.SurfaceMuted
 
                     Surface(
@@ -331,52 +280,30 @@ fun ProductsManagementPane(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1.9f)) {
+                            Column(modifier = Modifier.weight(1.8f)) {
                                 Text(prod.name, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                 Text(
-                                    "SKU: ${prod.sku}${prod.barcode?.let { " • BC: $it" } ?: ""}",
+                                    "SKU: ${prod.sku}${prod.barcode?.let { " | BC: $it" } ?: ""}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = FreshStockColors.TextSecondary
                                 )
                             }
-                            Text(catName, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextPrimary, modifier = Modifier.weight(0.95f))
-                            Column(modifier = Modifier.weight(1.1f)) {
+                            Text(catName, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextPrimary, modifier = Modifier.weight(1.0f))
+                            Text(prod.description.ifBlank { "-" }, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary, modifier = Modifier.weight(1.6f))
+                            Surface(
+                                color = FreshStockColors.SurfaceMuted,
+                                shape = ContinuousRoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(0.7f)
+                            ) {
                                 Text(
-                                    "$baseCurrencyCode %.2f / ${prod.baseUom}".format(Locale.US, prod.sellPriceCents / 100.0),
+                                    prod.baseUom,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = FreshStockColors.GreenPrimary,
-                                    style = MaterialTheme.typography.bodySmall
+                                    color = FreshStockColors.NavyDark,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
-                                if (secondaryCurrencies.isNotEmpty()) {
-                                    val firstConv = secondaryCurrencies.first().let { cur ->
-                                        val c = CurrencyConverter.toDisplayCents(prod.sellPriceCents, cur.ratePerUsd)
-                                        "${cur.code} %.2f".format(Locale.US, c / 100.0)
-                                    }
-                                    Text(firstConv, style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
-                                }
                             }
-                            Text(
-                                UomConverter.formatBaseQty(onHand, prod.baseUom),
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isLow) FreshStockColors.WarningAmber else FreshStockColors.NavyDark,
-                                modifier = Modifier.weight(0.95f)
-                            )
-                            Box(modifier = Modifier.weight(0.65f)) {
-                                Surface(
-                                    color = if (prod.isActive) FreshStockColors.GreenSoft else FreshStockColors.ErrorSoft,
-                                    shape = ContinuousRoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        if (prod.isActive) "Active" else "Archived",
-                                        color = if (prod.isActive) FreshStockColors.GreenOnSoft else FreshStockColors.ErrorRed,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            Row(modifier = Modifier.weight(1.35f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.weight(1.3f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {
                                     onPrintProductLabel(
                                         ProductLabelPrintData(
@@ -384,7 +311,7 @@ fun ProductsManagementPane(
                                             productName = prod.name,
                                             sku = prod.sku,
                                             barcode = prod.barcode,
-                                            priceFormatted = "$baseCurrencyCode ${"%.2f".format(Locale.US, prod.sellPriceCents / 100.0)}/${prod.baseUom}"
+                                            priceFormatted = "$currencyCode ${"%.2f".format(Locale.US, prod.sellPriceCents / 100.0)}/${prod.baseUom}"
                                         )
                                     )
                                 }) {
@@ -403,14 +330,13 @@ fun ProductsManagementPane(
         } else {
             items(filtered, key = { it.id }) { prod ->
                 val catName = categoryMap[prod.categoryId]?.name ?: "Uncategorized"
-                val onHand = stockMap[prod.id]?.qtyOnHandMilli ?: 0L
 
                 Card(
                     shape = ContinuousRoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
                     border = BorderStroke(1.dp, FreshStockColors.BorderLight)
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -419,13 +345,10 @@ fun ProductsManagementPane(
                             Surface(color = FreshStockColors.SurfaceMuted, shape = ContinuousRoundedCornerShape(8.dp)) {
                                 Text(catName, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
-                            Surface(
-                                color = if (prod.isActive) FreshStockColors.GreenSoft else FreshStockColors.ErrorSoft,
-                                shape = ContinuousRoundedCornerShape(8.dp)
-                            ) {
+                            Surface(color = Color(0xFFE0EAFF), shape = ContinuousRoundedCornerShape(8.dp)) {
                                 Text(
-                                    if (prod.isActive) "Active" else "Archived",
-                                    color = if (prod.isActive) FreshStockColors.GreenOnSoft else FreshStockColors.ErrorRed,
+                                    if (prod.baseUom.equals("PIECE", true)) "Sold per Piece" else "Sold by KG",
+                                    color = FreshStockColors.NavyDark,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -434,36 +357,16 @@ fun ProductsManagementPane(
                         }
 
                         Text(prod.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, color = FreshStockColors.NavyDark)
-                        Text("SKU: ${prod.sku}${prod.barcode?.let { " • BC: $it" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
+                        Text("SKU: ${prod.sku}${prod.barcode?.let { " | BC: $it" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
                         if (prod.description.isNotBlank()) {
                             Text(prod.description, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary, maxLines = 2)
                         }
 
-                        Text(
-                            "USD %.2f / ${prod.baseUom}".format(Locale.US, prod.sellPriceCents / 100.0),
-                            fontWeight = FontWeight.Bold,
-                            color = FreshStockColors.GreenPrimary,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-
-                        if (secondaryCurrencies.isNotEmpty()) {
-                            val convertedSummary = secondaryCurrencies.joinToString(" • ") { cur ->
-                                val c = CurrencyConverter.toDisplayCents(prod.sellPriceCents, cur.ratePerUsd)
-                                "${cur.code} %.2f".format(Locale.US, c / 100.0)
-                            }
-                            Text(convertedSummary, style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
-                        }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                "Stock: ${UomConverter.formatBaseQty(onHand, prod.baseUom)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium
-                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {
                                     onPrintProductLabel(
@@ -472,7 +375,7 @@ fun ProductsManagementPane(
                                             productName = prod.name,
                                             sku = prod.sku,
                                             barcode = prod.barcode,
-                                            priceFormatted = "$baseCurrencyCode ${"%.2f".format(Locale.US, prod.sellPriceCents / 100.0)}/${prod.baseUom}"
+                                            priceFormatted = "$currencyCode ${"%.2f".format(Locale.US, prod.sellPriceCents / 100.0)}/${prod.baseUom}"
                                         )
                                     )
                                 }) {
@@ -491,7 +394,7 @@ fun ProductsManagementPane(
                 }
             }
         }
-        }
+    }
 
     if (showCreateProduct) {
         ProductEditorDialog(
@@ -499,8 +402,8 @@ fun ProductsManagementPane(
             existingCount = products.size,
             categories = categories,
             onDismiss = { showCreateProduct = false },
-            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, priceCents, lowGrams, reorderGrams, active ->
-                onSaveProduct(null, name, sku, bc, catId, newCatName, desc, baseUom, priceCents, lowGrams, active, reorderGrams)
+            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, taxBps ->
+                onSaveProduct(null, name, sku, bc, catId, newCatName, desc, baseUom, taxBps)
                 showCreateProduct = false
             }
         )
@@ -512,35 +415,16 @@ fun ProductsManagementPane(
             existingCount = products.size,
             categories = categories,
             onDismiss = { editingProduct = null },
-            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, priceCents, lowGrams, reorderGrams, active ->
-                onSaveProduct(target.id, name, sku, bc, catId, newCatName, desc, baseUom, priceCents, lowGrams, active, reorderGrams)
+            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, taxBps ->
+                onSaveProduct(target.id, name, sku, bc, catId, newCatName, desc, baseUom, taxBps)
                 editingProduct = null
             }
-        )
-    }
-
-    if (showAddDepartment) {
-        var deptName by remember { mutableStateOf("Game & Specialty Meats") }
-        AlertDialog(
-            onDismissRequest = { showAddDepartment = false },
-            title = { Text("Add Department") },
-            text = {
-                OutlinedTextField(value = deptName, onValueChange = { deptName = it }, label = { Text("Department Name") }, singleLine = true)
-            },
-            confirmButton = {
-                Button(enabled = deptName.isNotBlank(), onClick = {
-                    onSaveDepartment(deptName)
-                    showAddDepartment = false
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { showAddDepartment = false }) { Text("Cancel") } }
         )
     }
 
     if (showManageCategories) {
         CategoriesManagerDialog(
             categories = categories,
-            departments = departments,
             products = products,
             onDismiss = { showManageCategories = false },
             onSaveCategory = onSaveCategory,
@@ -555,13 +439,11 @@ fun ProductsManagementPane(
 @Composable
 private fun CategoriesManagerDialog(
     categories: List<CategoryEntity>,
-    departments: List<DepartmentEntity>,
     products: List<ProductEntity>,
     onDismiss: () -> Unit,
-    onSaveCategory: (existingId: String?, name: String, departmentId: String?, sortOrder: Int?) -> Unit,
+    onSaveCategory: (existingId: String?, name: String, sortOrder: Int?) -> Unit,
     onDeleteCategory: (categoryId: String) -> Unit
 ) {
-    val deptMap = remember(departments) { departments.associateBy { it.id } }
     val productCounts = remember(products) { products.groupingBy { it.categoryId }.eachCount() }
     var showEditDialog by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
@@ -577,8 +459,8 @@ private fun CategoriesManagerDialog(
             color = Color.White,
             border = BorderStroke(1.dp, FreshStockColors.BorderLight),
             modifier = Modifier
-                .widthIn(min = 640.dp, max = 820.dp)
-                .fillMaxHeight(0.86f)
+                .widthIn(min = 600.dp, max = 780.dp)
+                .fillMaxHeight(0.84f)
                 .padding(16.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -620,7 +502,6 @@ private fun CategoriesManagerDialog(
                         Text("No categories created yet.", color = FreshStockColors.TextSecondary, modifier = Modifier.padding(12.dp))
                     } else {
                         categories.forEach { cat ->
-                            val deptName = cat.departmentId?.let { deptMap[it]?.name } ?: "No Department"
                             val linkedCount = productCounts[cat.id] ?: 0
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = FreshStockColors.SurfaceMuted),
@@ -635,7 +516,7 @@ private fun CategoriesManagerDialog(
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(cat.name, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                         Text(
-                                            "$deptName • $linkedCount product(s) • Order #${cat.sortOrder}",
+                                            "$linkedCount product(s) • Order #${cat.sortOrder}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = FreshStockColors.TextSecondary
                                         )
@@ -674,9 +555,7 @@ private fun CategoriesManagerDialog(
     if (showEditDialog) {
         val target = editingCategory
         var catName by remember(target) { mutableStateOf(target?.name ?: "") }
-        var catDeptId by remember(target) { mutableStateOf(target?.departmentId ?: departments.firstOrNull()?.id) }
         var sortOrderStr by remember(target) { mutableStateOf((target?.sortOrder ?: (categories.size + 1)).toString()) }
-        var deptMenu by remember { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
@@ -690,19 +569,6 @@ private fun CategoriesManagerDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (departments.isNotEmpty()) {
-                        Box {
-                            OutlinedButton(onClick = { deptMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Department: ${deptMap[catDeptId]?.name ?: "None"}")
-                            }
-                            DropdownMenu(expanded = deptMenu, onDismissRequest = { deptMenu = false }) {
-                                DropdownMenuItem(text = { Text("None") }, onClick = { catDeptId = null; deptMenu = false })
-                                departments.forEach { d ->
-                                    DropdownMenuItem(text = { Text(d.name) }, onClick = { catDeptId = d.id; deptMenu = false })
-                                }
-                            }
-                        }
-                    }
                     OutlinedTextField(
                         value = sortOrderStr,
                         onValueChange = { sortOrderStr = it },
@@ -718,7 +584,7 @@ private fun CategoriesManagerDialog(
                     enabled = catName.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
-                        onSaveCategory(target?.id, catName, catDeptId, sortOrderStr.toIntOrNull())
+                        onSaveCategory(target?.id, catName, sortOrderStr.toIntOrNull())
                         showEditDialog = false
                     }
                 ) { Text(if (target == null) "Create" else "Update") }
@@ -729,28 +595,22 @@ private fun CategoriesManagerDialog(
 
     deleteConfirmTarget?.let { target ->
         val affectedCount = productCounts[target.id] ?: 0
-        AlertDialog(
-            onDismissRequest = { deleteConfirmTarget = null },
-            title = { Text("Delete '${target.name}'?", color = FreshStockColors.ErrorRed, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    if (affectedCount > 0) {
-                        "This category is assigned to $affectedCount product(s). Deleting it will move those products to Uncategorized."
-                    } else {
-                        "Remove category '${target.name}' from the catalog?"
-                    }
-                )
+        FreshSweetConfirmDialog(
+            visible = true,
+            type = SweetAlertType.WARNING,
+            title = "Delete '${target.name}'?",
+            message = if (affectedCount > 0) {
+                "This category is assigned to $affectedCount product(s). Deleting it will move those products to Uncategorized."
+            } else {
+                "Remove category '${target.name}' from the catalog?"
             },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.ErrorRed),
-                    onClick = {
-                        onDeleteCategory(target.id)
-                        deleteConfirmTarget = null
-                    }
-                ) { Text("Delete Category") }
+            confirmText = "Delete Category",
+            confirmColor = FreshStockColors.ErrorRed,
+            onConfirm = {
+                onDeleteCategory(target.id)
+                deleteConfirmTarget = null
             },
-            dismissButton = { TextButton(onClick = { deleteConfirmTarget = null }) { Text("Cancel") } }
+            onDismiss = { deleteConfirmTarget = null }
         )
     }
 }
@@ -769,10 +629,7 @@ private fun ProductEditorDialog(
         newCategoryName: String?,
         description: String,
         baseUom: String,
-        sellPriceUsdCents: Long,
-        lowStockGrams: Long,
-        reorderGrams: Long,
-        isActive: Boolean
+        taxRateBps: Int
     ) -> Unit
 ) {
     val nextNum = existingCount + 1
@@ -784,30 +641,13 @@ private fun ProductEditorDialog(
         existing?.categoryId?.let { id -> categories.firstOrNull { it.id == id } } ?: categories.firstOrNull()
     }
     var selectedCategory by remember { mutableStateOf<CategoryEntity?>(initialCat) }
-    var catQuery by remember { mutableStateOf(initialCat?.name ?: "") }
-    var catDropdownOpen by remember { mutableStateOf(false) }
-    val catFocusRequester = remember { FocusRequester() }
-
+    var typedCatName by remember { mutableStateOf(initialCat?.name ?: "") }
     var baseUom by remember { mutableStateOf(existing?.baseUom ?: "KG") }
-    var priceUsd by remember { mutableStateOf("%.2f".format(Locale.US, (existing?.sellPriceCents ?: 950L) / 100.0)) }
-    var lowStockKg by remember { mutableStateOf("%.3f".format(Locale.US, (existing?.lowStockBaseQty ?: 5000L) / 1000.0)) }
-    var reorderKg by remember {
-        mutableStateOf("%.3f".format(Locale.US, (existing?.reorderBaseQty?.takeIf { it > 0L } ?: ((existing?.lowStockBaseQty ?: 5000L) * 2L)) / 1000.0))
+    var taxPctInput by remember {
+        mutableStateOf(
+            if ((existing?.taxRateBps ?: 0) > 0) "%.2f".format(Locale.US, (existing?.taxRateBps ?: 0) / 100.0) else "0"
+        )
     }
-    var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
-
-    val filteredCategories = remember(categories, catQuery, catDropdownOpen, selectedCategory) {
-        val currentName = selectedCategory?.name
-        if (catQuery.isBlank() || (currentName != null && catQuery == currentName && catDropdownOpen)) {
-            categories
-        } else {
-            categories.filter { it.name.contains(catQuery.trim(), ignoreCase = true) }
-        }
-    }
-    val trimmedCatQuery = catQuery.trim()
-    val showCreateNewCategory = trimmedCatQuery.isNotBlank() &&
-        selectedCategory == null &&
-        categories.none { it.name.equals(trimmedCatQuery, ignoreCase = true) }
 
     val scrollState = rememberScrollState()
 
@@ -820,9 +660,8 @@ private fun ProductEditorDialog(
             color = Color.White,
             border = BorderStroke(1.dp, FreshStockColors.BorderLight),
             modifier = Modifier
-                .widthIn(min = 640.dp, max = 820.dp)
-                .fillMaxHeight(0.90f)
-                .imePadding()
+                .widthIn(min = 600.dp, max = 780.dp)
+                .fillMaxHeight(0.86f)
                 .padding(16.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -833,13 +672,13 @@ private fun ProductEditorDialog(
                 ) {
                     Column {
                         Text(
-                            text = if (existing == null) "New Meat / Product Cut" else "Edit Product Details",
+                            text = if (existing == null) "New Product Details" else "Edit Product Details",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = FreshStockColors.NavyDark
                         )
                         Text(
-                            text = "Search an existing category or type a new category name to create it automatically.",
+                            text = "Define item details here. Selling price, alert quantities, and Active status are set in Stock.",
                             style = MaterialTheme.typography.bodySmall,
                             color = FreshStockColors.TextSecondary
                         )
@@ -863,187 +702,46 @@ private fun ProductEditorDialog(
                         OutlinedTextField(value = barcode, onValueChange = { barcode = it }, label = { Text("Barcode (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
 
-                    // Searchable Category Picker with Auto-Create on Save
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        OutlinedTextField(
-                            value = catQuery,
-                            onValueChange = { next ->
-                                catQuery = next
-                                catDropdownOpen = true
-                                val cur = selectedCategory
-                                if (cur != null && !cur.name.equals(next.trim(), ignoreCase = true)) {
-                                    selectedCategory = null
-                                }
-                            },
-                            label = { Text("Category (Search or type new name)") },
-                            placeholder = { Text("Type category name...") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (showCreateNewCategory) {
-                                        Surface(
-                                            color = FreshStockColors.WarningAmber.copy(alpha = 0.16f),
-                                            shape = ContinuousRoundedCornerShape(999.dp)
-                                        ) {
-                                            Text(
-                                                "New",
-                                                color = FreshStockColors.WarningAmber,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    if (catQuery.isNotEmpty()) {
-                                        IconButton(onClick = {
-                                            catQuery = ""
-                                            selectedCategory = null
-                                            catDropdownOpen = true
-                                            catFocusRequester.requestFocus()
-                                        }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Clear category", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    IconButton(onClick = { catDropdownOpen = !catDropdownOpen }) {
-                                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Toggle categories", modifier = Modifier.size(20.dp))
-                                    }
-                                }
-                            },
-                            supportingText = if (showCreateNewCategory) {
-                                {
-                                    Text(
-                                        "Will create category \"$trimmedCatQuery\" when saved",
-                                        color = FreshStockColors.WarningAmber,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            } else null,
-                            singleLine = true,
-                            shape = ContinuousRoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().focusRequester(catFocusRequester)
-                        )
-
-                        if (catDropdownOpen) {
-                            val ddScroll = rememberScrollState()
-                            Surface(
-                                color = Color.White,
-                                shape = ContinuousRoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, FreshStockColors.NavyMid.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp)
-                            ) {
-                                if (filteredCategories.isEmpty() && !showCreateNewCategory) {
-                                    Text(
-                                        "No matching categories for \"$catQuery\"",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FreshStockColors.TextSecondary,
-                                        modifier = Modifier.padding(12.dp)
-                                    )
-                                } else {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .drawVerticalScrollbar(ddScroll)
-                                            .verticalScroll(ddScroll)
-                                            .padding(end = 6.dp)
-                                    ) {
-                                        if (showCreateNewCategory) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(FreshStockColors.GreenSoft.copy(alpha = 0.7f))
-                                                    .clickable {
-                                                        catQuery = trimmedCatQuery
-                                                        selectedCategory = null
-                                                        catDropdownOpen = false
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(Icons.Rounded.Add, contentDescription = null, tint = FreshStockColors.GreenPrimary, modifier = Modifier.size(16.dp))
-                                                Text(
-                                                    "Use new \"$trimmedCatQuery\" (creates on save)",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = FreshStockColors.GreenOnSoft
-                                                )
-                                            }
-                                            if (filteredCategories.isNotEmpty()) {
-                                                HorizontalDivider(color = FreshStockColors.BorderLight)
-                                            }
-                                        }
-                                        filteredCategories.forEachIndexed { idx, cat ->
-                                            val isSelected = selectedCategory?.id == cat.id
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .background(if (isSelected) FreshStockColors.GreenSoft else Color.Transparent)
-                                                    .clickable {
-                                                        selectedCategory = cat
-                                                        catQuery = cat.name
-                                                        catDropdownOpen = false
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    cat.name,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = FreshStockColors.NavyDark,
-                                                    style = MaterialTheme.typography.bodySmall
-                                                )
-                                                if (isSelected) {
-                                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = FreshStockColors.GreenPrimary, modifier = Modifier.size(16.dp))
-                                                }
-                                            }
-                                            if (idx < filteredCategories.lastIndex) {
-                                                HorizontalDivider(color = FreshStockColors.BorderLight.copy(alpha = 0.6f))
-                                            }
-                                        }
-                                    }
-                                }
+                    SearchablePickerField(
+                        label = "Category (Search or type new name)",
+                        placeholder = "Type category name...",
+                        items = categories,
+                        selectedItem = selectedCategory,
+                        allowCustomText = true,
+                        itemKey = { it.id },
+                        itemTitle = { it.name },
+                        itemSubtitle = { "Order #${it.sortOrder}" },
+                        matchesQuery = { c, q -> c.name.contains(q, ignoreCase = true) },
+                        isExactMatch = { c, q -> c.name.equals(q, ignoreCase = true) },
+                        onQueryChange = { q ->
+                            typedCatName = q
+                            val cur = selectedCategory
+                            if (cur != null && !cur.name.equals(q.trim(), ignoreCase = true)) {
+                                selectedCategory = null
                             }
+                        },
+                        onSelect = { cat ->
+                            selectedCategory = cat
+                            typedCatName = cat.name
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Cut / Item Description") }, modifier = Modifier.fillMaxWidth())
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1.3f)) {
+                            FilterChip(selected = baseUom == "KG", onClick = { baseUom = "KG" }, label = { Text("Sold by Mass (KG)") })
+                            FilterChip(selected = baseUom == "PIECE", onClick = { baseUom = "PIECE" }, label = { Text("Sold per Piece (PCS)") })
                         }
-                    }
-
-                    OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Cut Description") }, modifier = Modifier.fillMaxWidth())
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = baseUom == "KG", onClick = { baseUom = "KG" }, label = { Text("Sold by Mass (KG)") })
-                        FilterChip(selected = baseUom == "PIECE", onClick = { baseUom = "PIECE" }, label = { Text("Sold per Piece") })
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
-                            value = priceUsd,
-                            onValueChange = { priceUsd = it },
-                            label = { Text("Price (USD/$baseUom)") },
-                            singleLine = true,
+                            value = taxPctInput,
+                            onValueChange = { taxPctInput = it },
+                            label = { Text("Tax Rate (%)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = lowStockKg,
-                            onValueChange = { lowStockKg = it },
-                            label = { Text("Low Alert ($baseUom)") },
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(0.7f)
                         )
-                        OutlinedTextField(
-                            value = reorderKg,
-                            onValueChange = { reorderKg = it },
-                            label = { Text("Reorder ($baseUom)") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Active on POS")
-                        Switch(checked = isActive, onCheckedChange = { isActive = it })
                     }
                 }
 
@@ -1052,15 +750,13 @@ private fun ProductEditorDialog(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
                     Button(
-                        enabled = name.isNotBlank() && sku.isNotBlank() && (priceUsd.toDoubleOrNull() ?: 0.0) > 0.0,
+                        enabled = name.isNotBlank() && sku.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                         onClick = {
-                            val cents = ((priceUsd.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
-                            val lowGrams = ((lowStockKg.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
-                            val reorderGrams = ((reorderKg.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
                             val resolvedId = selectedCategory?.id
-                            val resolvedNewName = if (resolvedId == null) trimmedCatQuery.takeIf { it.isNotBlank() } else null
-                            onSave(name, sku, barcode, resolvedId, resolvedNewName, description, baseUom, cents, lowGrams, reorderGrams, isActive)
+                            val resolvedNewName = if (resolvedId == null) typedCatName.trim().takeIf { it.isNotBlank() } else null
+                            val parsedTaxBps = ((taxPctInput.toDoubleOrNull() ?: 0.0) * 100.0).toInt().coerceIn(0, 10_000)
+                            onSave(name, sku, barcode, resolvedId, resolvedNewName, description, baseUom, parsedTaxBps)
                         }
                     ) { Text("Save Product") }
                 }

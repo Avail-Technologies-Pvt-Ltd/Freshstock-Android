@@ -58,6 +58,8 @@ import com.freshstock.pos.domain.fifo.CurrencyConverter
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.domain.repository.CustomerReturnItemDraft
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
@@ -214,12 +216,16 @@ fun TransactionsPane(
                             OutlinedButton(onClick = { onReprintSale(tx.id) }) {
                                 Text("Reprint", maxLines = 1, softWrap = false)
                             }
-                            if (permissions.canVoidSales && tx.status == "COMPLETED") {
-                                OutlinedButton(onClick = { returnTarget = tx }) {
-                                    Text("Return", maxLines = 1, softWrap = false)
+                            if (tx.status == "COMPLETED") {
+                                if (permissions.canProcessCustomerReturns) {
+                                    OutlinedButton(onClick = { returnTarget = tx }) {
+                                        Text("Return", maxLines = 1, softWrap = false)
+                                    }
                                 }
-                                TextButton(onClick = { voidTarget = tx }) {
-                                    Text("Void", color = FreshStockColors.ErrorRed, maxLines = 1, softWrap = false)
+                                if (permissions.canVoidSales) {
+                                    TextButton(onClick = { voidTarget = tx }) {
+                                        Text("Void", color = FreshStockColors.ErrorRed, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
@@ -328,25 +334,27 @@ fun TransactionsPane(
 
     voidTarget?.let { sale ->
         var reason by remember { mutableStateOf("Customer return / mistake") }
-        AlertDialog(
-            onDismissRequest = { voidTarget = null },
-            title = { Text("Void ${sale.receiptNumber}?", color = FreshStockColors.ErrorRed) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Voiding restores exact sold mass back into the original FIFO batches.")
-                    OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") })
-                }
+        FreshSweetConfirmDialog(
+            visible = true,
+            type = SweetAlertType.ERROR,
+            title = "Void ${sale.receiptNumber}?",
+            message = "Voiding restores exact sold quantities back into the original FIFO batches.",
+            confirmText = "Confirm Void",
+            confirmColor = FreshStockColors.ErrorRed,
+            onConfirm = {
+                onVoidSale(sale.id, reason)
+                voidTarget = null
             },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.ErrorRed),
-                    onClick = {
-                        onVoidSale(sale.id, reason)
-                        voidTarget = null
-                    }
-                ) { Text("Confirm Void") }
-            },
-            dismissButton = { TextButton(onClick = { voidTarget = null }) { Text("Cancel") } }
+            onDismiss = { voidTarget = null },
+            extraContent = {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Void Reason") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         )
     }
 
@@ -389,7 +397,7 @@ fun TransactionsPane(
 
         AlertDialog(
             onDismissRequest = { returnTarget = null },
-            title = { Text("Customer Return / Credit Note — ${sale.receiptNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Customer Return / Credit Note - ${sale.receiptNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     androidx.compose.foundation.layout.Box {

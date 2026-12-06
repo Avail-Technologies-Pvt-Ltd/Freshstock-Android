@@ -27,7 +27,8 @@ data class AppPreferences(
     val autoPrintReceipt: Boolean = true,
     val showMultiCurrencyOnPos: Boolean = true,
     val autoBackupDaily: Boolean = true,
-    val backupRetentionCount: Int = 14
+    val backupRetentionCount: Int = 14,
+    val expiryWarningDays: Int = 7
 )
 
 @Singleton
@@ -43,7 +44,8 @@ class AppPreferencesStore @Inject constructor(
             autoPrintReceipt = prefs.getBoolean("auto_print_receipt", true),
             showMultiCurrencyOnPos = prefs.getBoolean("show_multi_currency_pos", true),
             autoBackupDaily = prefs.getBoolean("auto_backup_daily", true),
-            backupRetentionCount = prefs.getInt("backup_retention_count", 14).coerceIn(3, 60)
+            backupRetentionCount = prefs.getInt("backup_retention_count", 14).coerceIn(3, 60),
+            expiryWarningDays = prefs.getInt("expiry_warning_days", 7).coerceIn(1, 90)
         )
     }
 
@@ -55,6 +57,7 @@ class AppPreferencesStore @Inject constructor(
             .putBoolean("show_multi_currency_pos", updated.showMultiCurrencyOnPos)
             .putBoolean("auto_backup_daily", updated.autoBackupDaily)
             .putInt("backup_retention_count", updated.backupRetentionCount.coerceIn(3, 60))
+            .putInt("expiry_warning_days", updated.expiryWarningDays.coerceIn(1, 90))
             .apply()
     }
 }

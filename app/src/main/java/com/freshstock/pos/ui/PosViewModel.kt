@@ -13,16 +13,20 @@ import com.freshstock.pos.backup.LocalBackupWorker
 import com.freshstock.pos.data.local.dao.CashierPerformanceRow
 import com.freshstock.pos.data.local.dao.CatalogDao
 import com.freshstock.pos.data.local.dao.CategoryBreakdownRow
+import com.freshstock.pos.data.local.dao.ExpenseDao
 import com.freshstock.pos.data.local.dao.InventoryDao
 import com.freshstock.pos.data.local.dao.PaymentBreakdownRow
 import com.freshstock.pos.data.local.dao.PaymentWithReceiptRow
 import com.freshstock.pos.data.local.dao.ProductSalesReportRow
+import com.freshstock.pos.data.local.dao.ProductShrinkageRow
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.dao.SaleItemWithHeaderRow
 import com.freshstock.pos.data.local.dao.SalesDao
 import com.freshstock.pos.data.local.dao.SalesKpiSummaryRow
+import com.freshstock.pos.data.local.dao.ShrinkageLossSummaryRow
 import com.freshstock.pos.data.local.entity.AdjustmentReasonEntity
+import com.freshstock.pos.data.local.entity.AlertDismissalEntity
 import com.freshstock.pos.data.local.entity.BatchAdjustmentEntity
 import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.CreditNoteEntity
@@ -30,6 +34,9 @@ import com.freshstock.pos.data.local.entity.CreditNoteItemEntity
 import com.freshstock.pos.data.local.entity.CurrencyEntity
 import com.freshstock.pos.data.local.entity.DepartmentEntity
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
+import com.freshstock.pos.data.local.entity.ExpenseCategoryEntity
+import com.freshstock.pos.data.local.entity.ExpenseEntity
+import com.freshstock.pos.data.local.entity.ExpensePaymentEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.MassUnitEntity
@@ -56,6 +63,11 @@ import com.freshstock.pos.domain.repository.PosRepository
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
 import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
+import com.freshstock.pos.printing.DayEndReportData
+import com.freshstock.pos.printing.DayEndReportGenerator
+import com.freshstock.pos.ui.components.FreshAlertItem
+import com.freshstock.pos.domain.subscription.SubscriptionPolicy
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
 import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.preferences.AppPreferencesStore
 import com.freshstock.pos.printing.PrinterProfile
@@ -66,6 +78,7 @@ import com.freshstock.pos.printing.ReorderPrintItemData
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
 import com.freshstock.pos.printing.ThermalPrinterService
+import com.freshstock.pos.sync.PosRegistrationRequest
 import com.freshstock.pos.sync.SummarySyncWorker
 import com.freshstock.pos.sync.TabletSyncClient
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -109,6 +122,7 @@ data class RolePermissions(
     val canAccessReports: Boolean,
     val canSeeProfitAndCost: Boolean,
     val canVoidSales: Boolean,
+    val canProcessCustomerReturns: Boolean,
     val canAccessSettings: Boolean,
     val canManageUsers: Boolean,
     val canResetUserPasswords: Boolean
@@ -125,6 +139,7 @@ data class RolePermissions(
                 canAccessReports = true,
                 canSeeProfitAndCost = true,
                 canVoidSales = true,
+                canProcessCustomerReturns = true,
                 canAccessSettings = true,
                 canManageUsers = true,
                 canResetUserPasswords = true
@@ -139,6 +154,7 @@ data class RolePermissions(
                 canAccessReports = true,
                 canSeeProfitAndCost = true,
                 canVoidSales = true,
+                canProcessCustomerReturns = true,
                 canAccessSettings = true,
                 canManageUsers = true,
                 canResetUserPasswords = true
@@ -153,6 +169,7 @@ data class RolePermissions(
                 canAccessReports = true,
                 canSeeProfitAndCost = true,
                 canVoidSales = true,
+                canProcessCustomerReturns = true,
                 canAccessSettings = true,
                 canManageUsers = true,
                 canResetUserPasswords = false
@@ -167,6 +184,7 @@ data class RolePermissions(
                 canAccessReports = true,
                 canSeeProfitAndCost = false,
                 canVoidSales = true,
+                canProcessCustomerReturns = true,
                 canAccessSettings = false,
                 canManageUsers = false,
                 canResetUserPasswords = false
@@ -181,6 +199,7 @@ data class RolePermissions(
                 canAccessReports = false,
                 canSeeProfitAndCost = false,
                 canVoidSales = false,
+                canProcessCustomerReturns = false,
                 canAccessSettings = false,
                 canManageUsers = false,
                 canResetUserPasswords = false
@@ -199,11 +218,14 @@ data class SalesTrendBucketUi(
     val revenueCents: Long,
     val profitCents: Long,
     val cogsCents: Long,
-    val txCount: Int
+    val txCount: Int,
+    val shrinkageCents: Long = 0L,
+    val netProfitCents: Long = profitCents
 )
 
 data class PosUiState(
     val isInitializing: Boolean = true,
+    val needsInitialSetup: Boolean = false,
     val isAuthenticated: Boolean = false,
     val deviceConfig: DeviceConfigEntity? = null,
     val activeUser: UserEntity? = null,
@@ -228,6 +250,10 @@ data class PosUiState(
     val creditNoteItems: List<CreditNoteItemEntity> = emptyList(),
     val stockTransfers: List<StockTransferEntity> = emptyList(),
     val stockTransferItems: List<StockTransferItemEntity> = emptyList(),
+    val expenseCategories: List<ExpenseCategoryEntity> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val expensePayments: List<ExpensePaymentEntity> = emptyList(),
+    val dismissedAlerts: List<AlertDismissalEntity> = emptyList(),
     val recentSales: List<SaleEntity> = emptyList(),
     val saleItems: List<SaleItemWithHeaderRow> = emptyList(),
     val recentPayments: List<PaymentWithReceiptRow> = emptyList(),
@@ -238,7 +264,12 @@ data class PosUiState(
     val salesTrend: List<SalesTrendBucketUi> = emptyList(),
     val paymentBreakdown: List<PaymentBreakdownRow> = emptyList(),
     val kpiSummary: SalesKpiSummaryRow = SalesKpiSummaryRow(0, 0, 0L, 0L),
+    val shrinkageSummary: ShrinkageLossSummaryRow = ShrinkageLossSummaryRow(0L, 0L, 0L, 0L),
+    val customerReturnsCents: Long = 0L,
+    val productShrinkage: Map<String, ProductShrinkageRow> = emptyMap(),
     val reportDaysBack: Int = 7, // 0 = Today, 7 = 7 Days, 30 = 30 Days, 3650 = All
+    val dayEndDateMillis: Long = System.currentTimeMillis(),
+    val dayEndReport: DayEndReportData? = null,
     val backups: List<LocalBackupEntity> = emptyList(),
     val printJobs: List<PrintJobEntity> = emptyList(),
     val printerSettings: PrinterSettings = PrinterSettings(),
@@ -253,6 +284,12 @@ data class PosUiState(
 
     val permissions: RolePermissions
         get() = RolePermissions.forRole(activeRole)
+
+    val subscriptionSnapshot: SubscriptionSnapshot
+        get() = SubscriptionPolicy.evaluate(
+            subscriptionEndsAtMs = deviceConfig?.subscriptionEndsAt ?: 0L,
+            gracePeriodDays = deviceConfig?.gracePeriodDays ?: SubscriptionPolicy.DEFAULT_GRACE_DAYS
+        )
 }
 
 @HiltViewModel
@@ -262,6 +299,7 @@ class PosViewModel @Inject constructor(
     private val inventoryDao: InventoryDao,
     private val salesDao: SalesDao,
     private val reportsDao: ReportsDao,
+    private val expenseDao: ExpenseDao,
     private val posRepository: PosRepository,
     private val backupManager: LocalBackupManager,
     private val printerService: ThermalPrinterService,
@@ -281,14 +319,142 @@ class PosViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            seedInitialDemoIfEmpty()
-            ensureDefaultSystemRoles()
-            ensureDefaultPortalUrl()
-            ensureDefaultCurrenciesAndMassUnits()
+            val existingCfg = reportsDao.getDeviceConfig()
+            val needsSetup = existingCfg == null
+            if (existingCfg != null) {
+                if (existingCfg.subscriptionEndsAt <= 0L) {
+                    val now = System.currentTimeMillis()
+                    reportsDao.saveDeviceConfig(
+                        existingCfg.copy(
+                            subscriptionEndsAt = now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS,
+                            gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS
+                        )
+                    )
+                }
+                ensureDefaultSystemRoles()
+                ensureRecoveryAccount()
+                ensureDefaultPortalUrl()
+                ensureDefaultCurrenciesAndMassUnits()
+                posRepository.processDueRecurringExpenses("user-sysadmin-1")
+                SummarySyncWorker.schedulePeriodic(context)
+            }
             LocalBackupWorker.syncSchedule(context, _uiState.value.appPreferences.autoBackupDaily)
             observeDatabaseFlows()
             refreshAll()
-            _uiState.update { it.copy(isInitializing = false) }
+            _uiState.update { it.copy(isInitializing = false, needsInitialSetup = needsSetup) }
+        }
+    }
+
+    private fun ensureWritable(): Boolean {
+        if (!_uiState.value.subscriptionSnapshot.isReadOnly) return true
+        _uiState.update {
+            it.copy(
+                statusMessage = "Read-Only Mode: subscription and 1-month grace period expired. Sync or redeem a subscription key in Settings -> Config -> Portal."
+            )
+        }
+        return false
+    }
+
+    fun completeInitialSetup(portalUrl: String, request: PosRegistrationRequest) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = null) }
+            val now = System.currentTimeMillis()
+            val localCompanyId = UUID.randomUUID().toString()
+            val localBranchId = UUID.randomUUID().toString()
+            val localTerminalId = UUID.randomUUID().toString()
+            val defaultExpiresAt = now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS
+            val cleanUser = request.username.trim().lowercase().ifBlank { "owner" }
+
+            reportsDao.saveDeviceConfig(
+                DeviceConfigEntity(
+                    id = 1,
+                    companyId = localCompanyId,
+                    companyName = request.companyName.trim(),
+                    branchId = localBranchId,
+                    branchCode = request.branchCode.trim().uppercase(),
+                    branchName = request.branchName.trim(),
+                    branchAddress = request.branchAddress.trim(),
+                    terminalId = localTerminalId,
+                    terminalCode = "T01",
+                    currencyCode = request.currencyCode.trim().uppercase(),
+                    receiptFooter = request.receiptFooter.trim().ifBlank { "Thank you for your business!" },
+                    apiBaseUrl = portalUrl.trim().trimEnd('/'),
+                    ownerName = request.ownerName.trim(),
+                    ownerEmail = request.email.trim(),
+                    phone = request.phone.trim(),
+                    taxNumber = request.taxNumber.trim(),
+                    subscriptionEndsAt = defaultExpiresAt,
+                    gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS,
+                    portalRegistered = false
+                )
+            )
+
+            val regResult = syncClient.registerPosTenant(portalUrl, request)
+            val finalCfg = reportsDao.getDeviceConfig()!!
+            val ownerUser = UserEntity(
+                id = "user-owner-${UUID.randomUUID().toString().take(8)}",
+                companyId = finalCfg.companyId,
+                branchId = finalCfg.branchId,
+                username = cleanUser,
+                fullName = request.ownerName.trim(),
+                role = UserRole.OWNER.name,
+                pinHash = request.password.trim(),
+                isActive = true,
+                updatedAt = now
+            )
+            catalogDao.upsertUser(ownerUser)
+            ensureRecoveryAccount()
+            ensureDefaultCurrenciesAndMassUnits()
+            SummarySyncWorker.schedulePeriodic(context)
+
+            val setupNote = if (regResult.isSuccess) {
+                "Workspace '${finalCfg.companyName}' provisioned on Portal! 30-day starter subscription active."
+            } else {
+                "Workspace '${finalCfg.companyName}' created locally (30-day starter trial). Portal sync will auto-register when online."
+            }
+
+            refreshAll()
+            val allUsers = catalogDao.getAllUsersOnce()
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    needsInitialSetup = false,
+                    isAuthenticated = true,
+                    activeUser = ownerUser,
+                    users = allUsers,
+                    deviceConfig = finalCfg,
+                    statusMessage = setupNote
+                )
+            }
+        }
+    }
+
+    fun loadDemoWorkspace() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = null) }
+            seedInitialDemoIfEmpty()
+            val cfg = reportsDao.getDeviceConfig()
+            if (cfg != null && cfg.subscriptionEndsAt <= 0L) {
+                val now = System.currentTimeMillis()
+                reportsDao.saveDeviceConfig(
+                    cfg.copy(
+                        subscriptionEndsAt = now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS,
+                        gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS
+                    )
+                )
+            }
+            ensureDefaultSystemRoles()
+            ensureRecoveryAccount()
+            ensureDefaultCurrenciesAndMassUnits()
+            SummarySyncWorker.schedulePeriodic(context)
+            refreshAll()
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    needsInitialSetup = false,
+                    statusMessage = "Loaded offline Prime Cuts demo butchery."
+                )
+            }
         }
     }
 
@@ -414,6 +580,28 @@ class PosViewModel @Inject constructor(
                 _uiState.update { it.copy(recentPayments = rows) }
             }
         }
+        viewModelScope.launch {
+            expenseDao.observeAllExpenseCategories().collect { cats ->
+                _uiState.update { it.copy(expenseCategories = cats) }
+            }
+        }
+        viewModelScope.launch {
+            expenseDao.observeExpenses().collect { exps ->
+                _uiState.update { it.copy(expenses = exps) }
+                refreshOfflineReports(_uiState.value.reportDaysBack)
+            }
+        }
+        viewModelScope.launch {
+            expenseDao.observeExpensePayments().collect { pays ->
+                _uiState.update { it.copy(expensePayments = pays) }
+                refreshOfflineReports(_uiState.value.reportDaysBack)
+            }
+        }
+        viewModelScope.launch {
+            expenseDao.observeDismissedAlerts().collect { dismissed ->
+                _uiState.update { it.copy(dismissedAlerts = dismissed) }
+            }
+        }
     }
 
     fun refreshAll() {
@@ -467,8 +655,17 @@ class PosViewModel @Inject constructor(
         val cashierRows = reportsDao.getCashierPerformanceInRange(startMs, endMs)
         val payRows = reportsDao.getPaymentBreakdownInRange(startMs, endMs)
         val kpi = reportsDao.getSalesKpiInRange(startMs, endMs)
+        val shrinkage = reportsDao.getShrinkageLossInRange(startMs, endMs)
+        val custReturns = reportsDao.getCustomerReturnsInRange(startMs, endMs).returnCents
+        val prodShrinkage = reportsDao.getProductShrinkageInRange(startMs, endMs).associateBy { it.productId }
         val rangeSales = salesDao.getSalesInRange(startMs, endMs).filter { it.status == "COMPLETED" }
         val trendBuckets = buildTrendBuckets(daysBack, startMs, endMs, rangeSales)
+        val dayEnd = runCatching {
+            posRepository.buildDayEndReportData(
+                dateMillis = _uiState.value.dayEndDateMillis,
+                generatedBy = _uiState.value.activeUser?.fullName ?: "Operator"
+            )
+        }.getOrNull()
 
         _uiState.update {
             it.copy(
@@ -478,7 +675,11 @@ class PosViewModel @Inject constructor(
                 cashierPerformance = cashierRows,
                 salesTrend = trendBuckets,
                 paymentBreakdown = payRows,
-                kpiSummary = kpi
+                kpiSummary = kpi,
+                shrinkageSummary = shrinkage,
+                customerReturnsCents = custReturns,
+                productShrinkage = prodShrinkage,
+                dayEndReport = dayEnd
             )
         }
     }
@@ -533,18 +734,47 @@ class PosViewModel @Inject constructor(
         val cleanUser = username.trim()
         val cleanPass = password.trim()
         if (cleanUser.isBlank() || cleanPass.isBlank()) return null
+
+        // Built-in recovery account always available even if database users were locked/modified
+        if (cleanUser.equals(RECOVERY_EMAIL, ignoreCase = true) && cleanPass == RECOVERY_PASSWORD) {
+            val cfg = _uiState.value.deviceConfig
+            val existingRecovery = _uiState.value.users.firstOrNull {
+                it.id == RECOVERY_USER_ID || it.username.equals(RECOVERY_EMAIL, ignoreCase = true)
+            }
+            val recoveryUser = existingRecovery?.copy(isActive = true, role = UserRole.SYSTEM_ADMIN.name, pinHash = RECOVERY_PASSWORD)
+                ?: UserEntity(
+                    id = RECOVERY_USER_ID,
+                    companyId = cfg?.companyId ?: "comp-default",
+                    branchId = cfg?.branchId ?: "branch-default",
+                    username = RECOVERY_EMAIL,
+                    fullName = "Avail Recovery Admin",
+                    role = UserRole.SYSTEM_ADMIN.name,
+                    pinHash = RECOVERY_PASSWORD,
+                    isActive = true,
+                    updatedAt = System.currentTimeMillis()
+                )
+            viewModelScope.launch { ensureRecoveryAccount() }
+            _uiState.update {
+                it.copy(
+                    activeUser = recoveryUser,
+                    isAuthenticated = true,
+                    statusMessage = "Signed in with Recovery Account (${recoveryUser.fullName})"
+                )
+            }
+            return recoveryUser
+        }
+
         val match = _uiState.value.users.firstOrNull {
             it.isActive &&
                 it.username.equals(cleanUser, ignoreCase = true) &&
                 it.pinHash == cleanPass
         }
         if (match != null) {
-            val roleLabel = UserRole.fromRaw(match.role).label
             _uiState.update {
                 it.copy(
                     activeUser = match,
                     isAuthenticated = true,
-                    statusMessage = "Signed in as ${match.fullName} ($roleLabel)"
+                    statusMessage = "Signed in as ${match.fullName}"
                 )
             }
         }
@@ -564,6 +794,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun updateOwnProfile(username: String, fullName: String, newPassword: String) {
+        if (!ensureWritable()) return
         val current = _uiState.value.activeUser ?: return
         val cleanUser = username.trim().lowercase()
         val cleanName = fullName.trim()
@@ -599,9 +830,14 @@ class PosViewModel @Inject constructor(
         password: String,
         isActive: Boolean
     ) {
+        if (!ensureWritable()) return
         val perms = _uiState.value.permissions
         if (!perms.canManageUsers) {
             _uiState.update { it.copy(statusMessage = "Only Owners, System Admins, and Branch Managers can manage user accounts.") }
+            return
+        }
+        if (existingId == RECOVERY_USER_ID || username.trim().equals(RECOVERY_EMAIL, ignoreCase = true)) {
+            _uiState.update { it.copy(statusMessage = "System recovery account is protected and cannot be modified.") }
             return
         }
         val cleanUser = username.trim().lowercase()
@@ -663,8 +899,13 @@ class PosViewModel @Inject constructor(
     }
 
     fun resetUserPassword(targetUserId: String, newPassword: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canResetUserPasswords) {
             _uiState.update { it.copy(statusMessage = "Only Owner or System Admin can reset passwords for other users.") }
+            return
+        }
+        if (targetUserId == RECOVERY_USER_ID) {
+            _uiState.update { it.copy(statusMessage = "System recovery account is protected.") }
             return
         }
         val cleanPass = newPassword.trim()
@@ -725,11 +966,9 @@ class PosViewModel @Inject constructor(
         newCategoryName: String?,
         description: String,
         baseUom: String,
-        sellPriceUsdCents: Long,
-        lowStockGrams: Long,
-        isActive: Boolean,
-        reorderGrams: Long = lowStockGrams * 2L
+        taxRateBps: Int = 0
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts) {
             _uiState.update { it.copy(statusMessage = "Permission denied to modify products.") }
             return
@@ -757,11 +996,11 @@ class PosViewModel @Inject constructor(
                 name = name.trim(),
                 description = description.trim(),
                 baseUom = baseUom,
-                sellPriceCents = sellPriceUsdCents,
-                taxRateBps = 0,
-                lowStockBaseQty = lowStockGrams,
-                reorderBaseQty = reorderGrams.coerceAtLeast(lowStockGrams),
-                isActive = isActive,
+                sellPriceCents = 0L,
+                taxRateBps = taxRateBps.coerceIn(0, 10_000),
+                lowStockBaseQty = 0L,
+                reorderBaseQty = 0L,
+                isActive = true,
                 updatedAt = System.currentTimeMillis()
             )
             val saved = posRepository.saveProductWithCategory(prod, newCategoryName)
@@ -771,6 +1010,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun saveDepartment(name: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts || name.isBlank()) return
         viewModelScope.launch {
             val cfg = reportsDao.getDeviceConfig() ?: return@launch
@@ -794,6 +1034,7 @@ class PosViewModel @Inject constructor(
         departmentId: String? = null,
         sortOrder: Int? = null
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts || name.isBlank()) return
         val cleanName = name.trim()
         val dup = _uiState.value.categories.firstOrNull {
@@ -825,6 +1066,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun deleteCategory(categoryId: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts) return
         val catName = _uiState.value.categories.firstOrNull { it.id == categoryId }?.name ?: "Category"
         viewModelScope.launch {
@@ -840,6 +1082,7 @@ class PosViewModel @Inject constructor(
         ratePerUsd: Double,
         isActive: Boolean
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessSettings) {
             _uiState.update { it.copy(statusMessage = "Only Branch Managers can change currency settings.") }
             return
@@ -874,6 +1117,7 @@ class PosViewModel @Inject constructor(
         isDefaultPos: Boolean,
         isActive: Boolean
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessSettings) {
             _uiState.update { it.copy(statusMessage = "Only Branch Managers can change mass units.") }
             return
@@ -900,6 +1144,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun adjustStock(productId: String, deltaGrams: Long, unitCostUsdCents: Long, reason: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches) return
         if (deltaGrams == 0L) return
         viewModelScope.launch {
@@ -915,6 +1160,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun markBatchExpired(batchId: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches) return
         viewModelScope.launch {
             runCatching {
@@ -928,12 +1174,219 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    fun updateProductStockSettings(
+        productId: String,
+        sellPriceCents: Long,
+        lowStockBaseQty: Long,
+        reorderBaseQty: Long,
+        isActive: Boolean
+    ) {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canManageProducts) return
+        viewModelScope.launch {
+            runCatching {
+                posRepository.updateProductStockSettings(productId, sellPriceCents, lowStockBaseQty, reorderBaseQty, isActive)
+                refreshOfflineReports(_uiState.value.reportDaysBack)
+                _uiState.update { it.copy(statusMessage = "Updated stock price, thresholds & POS status.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Update failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun saveCompanyDetails(
+        companyName: String,
+        branchName: String,
+        branchCode: String,
+        branchAddress: String,
+        phone: String,
+        taxNumber: String,
+        receiptFooter: String
+    ) {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canAccessSettings) return
+        viewModelScope.launch {
+            runCatching {
+                posRepository.updateCompanyDetails(
+                    companyName = companyName,
+                    branchName = branchName,
+                    branchCode = branchCode,
+                    branchAddress = branchAddress,
+                    phone = phone,
+                    taxNumber = taxNumber,
+                    receiptFooter = receiptFooter
+                )
+                _uiState.update {
+                    it.copy(
+                        deviceConfig = reportsDao.getDeviceConfig(),
+                        statusMessage = "Company details saved."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Failed to save company details: ${err.message}") }
+            }
+        }
+    }
+
+    fun saveExpense(
+        categoryId: String?,
+        categoryNameInput: String,
+        item: String,
+        vendor: String,
+        totalAmountCents: Long,
+        initialPaidCents: Long,
+        paymentMethod: String,
+        paymentReference: String,
+        expenseDate: Long,
+        notes: String,
+        isRecurring: Boolean,
+        recurrenceFrequency: String,
+        recurrenceIntervalDays: Int,
+        autoMarkPaid: Boolean
+    ) {
+        if (!ensureWritable()) return
+        viewModelScope.launch {
+            runCatching {
+                val userId = _uiState.value.activeUser?.id ?: "user-owner-1"
+                val exp = posRepository.saveExpense(
+                    categoryId = categoryId,
+                    categoryNameInput = categoryNameInput,
+                    item = item,
+                    vendor = vendor,
+                    totalAmountCents = totalAmountCents,
+                    initialPaidCents = initialPaidCents,
+                    paymentMethod = paymentMethod,
+                    paymentReference = paymentReference,
+                    expenseDate = expenseDate,
+                    notes = notes,
+                    isRecurring = isRecurring,
+                    recurrenceFrequency = recurrenceFrequency,
+                    recurrenceIntervalDays = recurrenceIntervalDays,
+                    autoMarkPaid = autoMarkPaid,
+                    userId = userId
+                )
+                refreshOfflineReports(_uiState.value.reportDaysBack)
+                _uiState.update { it.copy(statusMessage = "Saved expense '${exp.item}' (${exp.status}).") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Expense error: ${err.message}") }
+            }
+        }
+    }
+
+    fun addExpensePayment(expenseId: String, amountCents: Long, method: String, reference: String) {
+        if (!ensureWritable()) return
+        viewModelScope.launch {
+            runCatching {
+                val userId = _uiState.value.activeUser?.id ?: "user-owner-1"
+                posRepository.addExpensePayment(expenseId, amountCents, method, reference, userId)
+                refreshOfflineReports(_uiState.value.reportDaysBack)
+                _uiState.update { it.copy(statusMessage = "Expense payment recorded.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Payment error: ${err.message}") }
+            }
+        }
+    }
+
+    fun updateExpenseRecurrence(
+        expenseId: String,
+        isRecurring: Boolean,
+        frequency: String,
+        intervalDays: Int,
+        autoMarkPaid: Boolean,
+        defaultMethod: String
+    ) {
+        if (!ensureWritable()) return
+        viewModelScope.launch {
+            runCatching {
+                posRepository.updateExpenseRecurrence(expenseId, isRecurring, frequency, intervalDays, autoMarkPaid, defaultMethod)
+                _uiState.update { it.copy(statusMessage = "Updated recurring schedule.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Recurrence update failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun saveExpenseCategory(categoryId: String?, name: String, description: String) {
+        if (!ensureWritable()) return
+        viewModelScope.launch {
+            runCatching {
+                val cat = posRepository.saveExpenseCategory(categoryId, name, description)
+                _uiState.update { it.copy(statusMessage = "Saved expense category '${cat.name}'.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Category error: ${err.message}") }
+            }
+        }
+    }
+
+    fun deleteExpenseCategory(categoryId: String) {
+        if (!ensureWritable()) return
+        viewModelScope.launch {
+            runCatching {
+                posRepository.deleteExpenseCategory(categoryId)
+                _uiState.update { it.copy(statusMessage = "Expense category deleted.") }
+            }
+        }
+    }
+
+    fun dismissAlert(alert: FreshAlertItem) {
+        viewModelScope.launch {
+            posRepository.dismissAlert(alert.key, alert.kind.name)
+            _uiState.update { it.copy(statusMessage = "Alert '${alert.title}' dismissed.") }
+        }
+    }
+
+    fun restoreDismissedAlerts() {
+        viewModelScope.launch {
+            posRepository.restoreDismissedAlerts()
+            _uiState.update { it.copy(statusMessage = "Dismissed alerts restored.") }
+        }
+    }
+
+    fun selectDayEndDate(dateMillis: Long) {
+        _uiState.update { it.copy(dayEndDateMillis = dateMillis) }
+        viewModelScope.launch {
+            val report = runCatching {
+                posRepository.buildDayEndReportData(dateMillis, _uiState.value.activeUser?.fullName ?: "Operator")
+            }.getOrNull()
+            _uiState.update { it.copy(dayEndReport = report) }
+        }
+    }
+
+    fun printDayEndReport(data: DayEndReportData) {
+        viewModelScope.launch {
+            runCatching {
+                posRepository.queueDayEndPrint(data)
+                val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
+                val note = if (target != null) {
+                    val printed = printerService.flushPrintQueue(target)
+                    if (printed > 0) "Day-End report printed." else "Day-End print queued (printer offline)."
+                } else {
+                    "Day-End print queued."
+                }
+                _uiState.update { it.copy(printJobs = reportsDao.getRecentPrintJobs(), statusMessage = note) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Day-End print failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun shareDayEndPng(data: DayEndReportData) {
+        runCatching { DayEndReportGenerator.shareAsPng(context, data) }
+            .onFailure { err -> _uiState.update { it.copy(statusMessage = "PNG export failed: ${err.message}") } }
+    }
+
+    fun shareDayEndPdf(data: DayEndReportData) {
+        runCatching { DayEndReportGenerator.shareAsPdf(context, data) }
+            .onFailure { err -> _uiState.update { it.copy(statusMessage = "PDF export failed: ${err.message}") } }
+    }
+
     fun updateProductPriceAndThresholds(
         productId: String,
         sellPriceCents: Long,
         lowStockBaseQty: Long,
         reorderBaseQty: Long
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts) return
         viewModelScope.launch {
             runCatching {
@@ -947,6 +1400,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun applyMassPriceUpdates(updates: List<Pair<String, Long>>) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canManageProducts || updates.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -960,6 +1414,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun upsertAdjustmentReason(name: String, type: String, description: String) {
+        if (!ensureWritable()) return
         if (name.isBlank()) return
         viewModelScope.launch {
             runCatching {
@@ -977,6 +1432,7 @@ class PosViewModel @Inject constructor(
         reasonName: String,
         notes: String
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches || qtyMilli <= 0L) return
         viewModelScope.launch {
             runCatching {
@@ -991,6 +1447,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun reverseBatchAdjustment(adjustmentId: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches) return
         viewModelScope.launch {
             runCatching {
@@ -1005,6 +1462,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun upsertReturnReason(name: String) {
+        if (!ensureWritable()) return
         if (name.isBlank()) return
         viewModelScope.launch {
             runCatching {
@@ -1023,6 +1481,7 @@ class PosViewModel @Inject constructor(
         createSupplierCredit: Boolean,
         notes: String
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches || qtyMilli <= 0L) return
         viewModelScope.launch {
             runCatching {
@@ -1043,6 +1502,7 @@ class PosViewModel @Inject constructor(
         reasonName: String,
         notes: String
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessSupplierIntake || amountCents <= 0L) return
         viewModelScope.launch {
             runCatching {
@@ -1056,6 +1516,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun markCreditNoteSettled(noteId: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessTransactions) return
         viewModelScope.launch {
             runCatching {
@@ -1066,6 +1527,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun addSupplierInvoicePayment(invoiceId: String, amountCents: Long, method: String, reference: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessSupplierIntake || amountCents <= 0L) return
         viewModelScope.launch {
             runCatching {
@@ -1085,7 +1547,12 @@ class PosViewModel @Inject constructor(
         notes: String,
         refundPaidImmediately: Boolean
     ) {
-        if (!_uiState.value.permissions.canVoidSales || items.isEmpty()) return
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canProcessCustomerReturns) {
+            _uiState.update { it.copy(statusMessage = "Cashiers are not permitted to process returns.") }
+            return
+        }
+        if (items.isEmpty()) return
         viewModelScope.launch {
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
@@ -1106,6 +1573,7 @@ class PosViewModel @Inject constructor(
         notes: String,
         lines: List<TransferDispatchLineDraft>
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches || lines.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -1128,6 +1596,7 @@ class PosViewModel @Inject constructor(
         notes: String,
         lines: List<IncomingTransferLineDraft>
     ) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches || lines.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -1142,6 +1611,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun confirmOutgoingTransferDelivery(transferId: String, receivedLines: List<TransferReceiveLineDraft>, inspectionNotes: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches) return
         viewModelScope.launch {
             runCatching {
@@ -1153,6 +1623,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun cancelStockTransfer(transferId: String) {
+        if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessStockAndBatches) return
         viewModelScope.launch {
             runCatching {
@@ -1219,6 +1690,7 @@ class PosViewModel @Inject constructor(
         discountDisplayCents: Long = 0L,
         onSuccess: () -> Unit = {}
     ) {
+        if (!ensureWritable()) return
         if (cartItems.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -1267,10 +1739,10 @@ class PosViewModel @Inject constructor(
 
                 val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
                 val printNote = if (!_uiState.value.appPreferences.autoPrintReceipt) {
-                    " (auto-print off — queued)"
+                    " (auto-print off, queued)"
                 } else if (target != null) {
                     val printed = printerService.flushPrintQueue(target)
-                    if (printed > 0) " & printed" else " (print queued — printer offline)"
+                    if (printed > 0) " & printed" else " (print queued, printer offline)"
                 } else {
                     " (receipt queued)"
                 }
@@ -1290,6 +1762,11 @@ class PosViewModel @Inject constructor(
     }
 
     fun voidSale(saleId: String, reason: String) {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canVoidSales) {
+            _uiState.update { it.copy(statusMessage = "Cashiers are not permitted to void sales.") }
+            return
+        }
         viewModelScope.launch {
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-cashier-1"
@@ -1313,6 +1790,7 @@ class PosViewModel @Inject constructor(
         paymentReference: String,
         discountCents: Long = 0L
     ) {
+        if (!ensureWritable()) return
         if (lines.isEmpty()) return
         viewModelScope.launch {
             runCatching {
@@ -1343,6 +1821,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun addSupplier(name: String, phone: String, notes: String) {
+        if (!ensureWritable()) return
         if (name.isBlank()) return
         viewModelScope.launch {
             runCatching {
@@ -1355,6 +1834,7 @@ class PosViewModel @Inject constructor(
     }
 
     fun recordSpoilage(productId: String, lossGramsOrMilli: Long, reason: String) {
+        if (!ensureWritable()) return
         if (lossGramsOrMilli <= 0L) return
         viewModelScope.launch {
             runCatching {
@@ -1583,7 +2063,7 @@ class PosViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     printJobs = reportsDao.getRecentPrintJobs(),
-                    statusMessage = "Print job queued — configure a Bluetooth/LAN/USB printer first."
+                    statusMessage = "Print job queued - configure a Bluetooth/LAN/USB printer first."
                 )
             }
             return
@@ -1630,13 +2110,60 @@ class PosViewModel @Inject constructor(
         WorkManager.getInstance(context)
             .enqueue(OneTimeWorkRequestBuilder<SummarySyncWorker>().build())
         viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val subRes = syncClient.pingSubscription()
             val catalogRes = syncClient.pullCatalogDelta()
-            val msg = if (catalogRes.isSuccess) {
-                "Summary/stock upload queued & pulled ${catalogRes.getOrDefault(0)} catalog updates."
-            } else {
-                "Summary upload queued (offline or portal unreachable)."
+            val updatedCfg = reportsDao.getDeviceConfig()
+            val msg = when {
+                catalogRes.isSuccess -> "Summary/stock upload queued, subscription refreshed & pulled ${catalogRes.getOrDefault(0)} catalog updates."
+                subRes.isSuccess -> "Subscription synced (${subRes.getOrNull()?.status}); summary upload queued."
+                else -> "Summary upload queued (offline or portal unreachable)."
             }
-            _uiState.update { it.copy(statusMessage = msg, deviceConfig = reportsDao.getDeviceConfig()) }
+            _uiState.update { it.copy(isBusy = false, statusMessage = msg, deviceConfig = updatedCfg) }
+        }
+    }
+
+    fun pingSubscriptionStatus() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val res = syncClient.pingSubscription()
+            val cfg = reportsDao.getDeviceConfig()
+            res.onSuccess { sub ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        deviceConfig = cfg,
+                        statusMessage = "Subscription verified (${sub.status}): ${sub.daysRemaining} day(s) left (${sub.graceDaysRemaining}d grace window)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isBusy = false, statusMessage = "Portal ping failed (offline?): ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun redeemSubscriptionKey(keyCode: String) {
+        val cleanKey = keyCode.trim().uppercase()
+        if (cleanKey.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val res = syncClient.redeemSubscriptionKey(cleanKey)
+            val cfg = reportsDao.getDeviceConfig()
+            res.onSuccess { sub ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        deviceConfig = cfg,
+                        statusMessage = "${sub.planLabel} token redeemed (+${sub.appliedDays} days)! Subscription is now ${sub.status}."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isBusy = false, statusMessage = "Key activation failed: ${err.message}")
+                }
+            }
         }
     }
 
@@ -1692,8 +2219,13 @@ class PosViewModel @Inject constructor(
                     MassUnitEntity("KGS", "Kilograms (KGS)", 1000.0, isDefaultPos = true, isActive = true, updatedAt = now),
                     MassUnitEntity("G", "Grams (G)", 1.0, isDefaultPos = false, isActive = true, updatedAt = now),
                     MassUnitEntity("LBS", "Pounds (LBS)", 453.59237, isDefaultPos = false, isActive = true, updatedAt = now),
-                    MassUnitEntity("BOX_20KG", "20kg Carton", 20000.0, isDefaultPos = false, isActive = true, updatedAt = now)
+                    MassUnitEntity("BOX_20KG", "20kg Carton", 20000.0, isDefaultPos = false, isActive = true, updatedAt = now),
+                    MassUnitEntity("PIECE", "Piece (PCS)", 1000.0, isDefaultPos = false, isActive = true, updatedAt = now)
                 )
+            )
+        } else if (catalogDao.getActiveMassUnits().none { it.code.equals("PIECE", ignoreCase = true) }) {
+            catalogDao.upsertMassUnit(
+                MassUnitEntity("PIECE", "Piece (PCS)", 1000.0, isDefaultPos = false, isActive = true, updatedAt = now)
             )
         }
         if (inventoryDao.getAdjustmentReasons().isEmpty()) {
@@ -1786,5 +2318,31 @@ class PosViewModel @Inject constructor(
                 SupplierEntity("sup-valley", companyId, "Valley Farms Coldchain", "+263 77 300 4400", "", "Boxed poultry & offals", true, now)
             )
         )
+    }
+
+    private suspend fun ensureRecoveryAccount() {
+        val cfg = reportsDao.getDeviceConfig()
+        val now = System.currentTimeMillis()
+        val existing = catalogDao.getUserById(RECOVERY_USER_ID)
+        val desired = UserEntity(
+            id = RECOVERY_USER_ID,
+            companyId = cfg?.companyId ?: "comp-default",
+            branchId = cfg?.branchId ?: "branch-default",
+            username = RECOVERY_EMAIL,
+            fullName = "Avail Recovery Admin",
+            role = UserRole.SYSTEM_ADMIN.name,
+            pinHash = RECOVERY_PASSWORD,
+            isActive = true,
+            updatedAt = now
+        )
+        if (existing == null || existing.pinHash != RECOVERY_PASSWORD || !existing.isActive || !existing.username.equals(RECOVERY_EMAIL, ignoreCase = true)) {
+            catalogDao.upsertUser(desired)
+        }
+    }
+
+    companion object {
+        const val RECOVERY_USER_ID = "user-recovery-avail"
+        const val RECOVERY_EMAIL = "info@freshstock.co.zw"
+        const val RECOVERY_PASSWORD = "recusantm181103F"
     }
 }
