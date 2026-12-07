@@ -3,6 +3,8 @@ package com.freshstock.pos.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +18,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -37,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,11 +62,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.entity.CategoryEntity
 import com.freshstock.pos.data.local.entity.CurrencyEntity
@@ -227,6 +239,8 @@ fun PosCounterPane(
 
     var paymentMenuOpen by remember { mutableStateOf(false) }
     var massUnitMenuOpen by remember { mutableStateOf(false) }
+    var entryModalOpen by remember { mutableStateOf(false) }
+    var entryModalFocus by remember { mutableStateOf(PosEntrySource.MASS) }
 
     val cart = remember { mutableStateListOf<UiCartItem>() }
     val receiptListState = rememberLazyListState()
@@ -473,6 +487,8 @@ fun PosCounterPane(
                                         } else {
                                             recalculateMassFromPrice(priceInput, product, targetUnit, selectedCurrency)
                                         }
+                                        entryModalFocus = if (isPieceProduct) PosEntrySource.MASS else lastEditedSource
+                                        entryModalOpen = true
                                     }
                             ) {
                                 Column(
@@ -623,24 +639,15 @@ fun PosCounterPane(
                     }
                 }
 
-                // 2. Price Input Box (0.00)
-                OutlinedTextField(
-                    value = priceInput,
-                    onValueChange = { raw ->
-                        priceInput = raw
-                        lastEditedSource = PosEntrySource.PRICE
-                        recalculateMassFromPrice(raw, selectedProduct, selectedMassUnit, selectedCurrency)
+                // 2. Price Input Display Box (tapping opens top modal so keyboard never covers it)
+                PosDisplayValueBox(
+                    label = "Price (${selectedPayment.currencyTag})",
+                    value = priceInput.ifBlank { "0.00" },
+                    accentColor = FreshStockColors.GreenPrimary,
+                    onClick = {
+                        entryModalFocus = PosEntrySource.PRICE
+                        entryModalOpen = true
                     },
-                    label = { Text("Price (${selectedPayment.currencyTag})", maxLines = 1, softWrap = false) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = ContinuousRoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FreshStockColors.GreenPrimary,
-                        unfocusedBorderColor = FreshStockColors.NavyMuted,
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White
-                    ),
                     modifier = Modifier.weight(0.19f)
                 )
 
@@ -690,30 +697,15 @@ fun PosCounterPane(
                     }
                 }
 
-                // 4. Mass / Quantity Input Box (0.00)
-                OutlinedTextField(
-                    value = massInput,
-                    onValueChange = { raw ->
-                        massInput = raw
-                        lastEditedSource = PosEntrySource.MASS
-                        recalculatePriceFromMass(raw, selectedProduct, selectedMassUnit, selectedCurrency)
+                // 4. Mass / Quantity Display Box (tapping opens top modal so keyboard never covers it)
+                PosDisplayValueBox(
+                    label = if (selectedIsPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
+                    value = massInput.ifBlank { "0.00" },
+                    accentColor = FreshStockColors.NavyDark,
+                    onClick = {
+                        entryModalFocus = PosEntrySource.MASS
+                        entryModalOpen = true
                     },
-                    label = {
-                        Text(
-                            if (selectedIsPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    shape = ContinuousRoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = FreshStockColors.NavyDark,
-                        unfocusedBorderColor = FreshStockColors.NavyMuted,
-                        focusedContainerColor = Color.White,
-                        unfocusedContainerColor = Color.White
-                    ),
                     modifier = Modifier.weight(0.19f)
                 )
 
@@ -1032,6 +1024,343 @@ fun PosCounterPane(
                     Icon(Icons.Rounded.ShoppingCartCheckout, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("CHECK OUT", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+
+    val modalProduct = selectedProduct
+    if (entryModalOpen && modalProduct != null) {
+        PosProductEntryModal(
+            product = modalProduct,
+            selectedCurrency = selectedCurrency,
+            currencyTag = selectedPayment.currencyTag,
+            paymentLabel = selectedPayment.chipLabel,
+            selectedMassUnit = selectedMassUnit,
+            availableUnits = availableUnitsForSelected,
+            remainingBaseGrams = selectedRemainingGrams,
+            massInput = massInput,
+            priceInput = priceInput,
+            initialFocus = entryModalFocus,
+            selectedUnpriced = selectedUnpriced,
+            selectedOutOfStock = selectedOutOfStock,
+            selectionExceedsStock = selectionExceedsStock,
+            canAddToCart = canAddSelectionToCart,
+            onSelectUnit = { selectedMassUnit = it },
+            onPriceChange = { raw ->
+                priceInput = raw
+                lastEditedSource = PosEntrySource.PRICE
+                recalculateMassFromPrice(raw, modalProduct, selectedMassUnit, selectedCurrency)
+            },
+            onMassChange = { raw ->
+                massInput = raw
+                lastEditedSource = PosEntrySource.MASS
+                recalculatePriceFromMass(raw, modalProduct, selectedMassUnit, selectedCurrency)
+            },
+            onAddToCart = {
+                addCurrentSelectionToCart()
+                entryModalOpen = false
+            },
+            onDismiss = { entryModalOpen = false }
+        )
+    }
+}
+
+@Composable
+private fun PosDisplayValueBox(
+    label: String,
+    value: String,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color.White,
+        shape = ContinuousRoundedCornerShape(12.dp),
+        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.55f)),
+        modifier = modifier
+            .height(56.dp)
+            .clip(ContinuousRoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = accentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Bold,
+                color = FreshStockColors.NavyDark,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun PosProductEntryModal(
+    product: ProductEntity,
+    selectedCurrency: CurrencyEntity,
+    currencyTag: String,
+    paymentLabel: String,
+    selectedMassUnit: MassUnitEntity,
+    availableUnits: List<MassUnitEntity>,
+    remainingBaseGrams: Long,
+    massInput: String,
+    priceInput: String,
+    initialFocus: PosEntrySource,
+    selectedUnpriced: Boolean,
+    selectedOutOfStock: Boolean,
+    selectionExceedsStock: Boolean,
+    canAddToCart: Boolean,
+    onSelectUnit: (MassUnitEntity) -> Unit,
+    onPriceChange: (String) -> Unit,
+    onMassChange: (String) -> Unit,
+    onAddToCart: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isPiece = product.baseUom.equals("PIECE", ignoreCase = true)
+    val unitCode = if (isPiece || selectedMassUnit.code.equals("PIECE", true)) "PCS" else selectedMassUnit.code
+    val displayUnitPriceCents = CurrencyConverter.toDisplayCents(product.sellPriceCents, selectedCurrency.ratePerUsd)
+    val remainingInUnit = MassUnitConverter.fromBaseGrams(remainingBaseGrams, selectedMassUnit.gramsPerUnit)
+
+    val priceFocusRequester = remember { FocusRequester() }
+    val massFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(product.id, initialFocus) {
+        if (initialFocus == PosEntrySource.PRICE) {
+            priceFocusRequester.requestFocus()
+        } else {
+            massFocusRequester.requestFocus()
+        }
+    }
+
+    // Positioned at TopCenter in a separate Dialog window so landscape soft keyboards never cover the inputs.
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .padding(top = 18.dp, start = 24.dp, end = 24.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Card(
+                shape = ContinuousRoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                border = BorderStroke(1.5.dp, FreshStockColors.NavyDark.copy(alpha = 0.25f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
+                modifier = Modifier
+                    .widthIn(min = 420.dp, max = 580.dp)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = product.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = FreshStockColors.NavyDark,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (selectedUnpriced) {
+                                    "Unpriced (Set price in Stock) • $paymentLabel"
+                                } else {
+                                    "${selectedCurrency.code} %.2f / ${product.baseUom} • Avail: %.2f $unitCode • $paymentLabel"
+                                        .format(Locale.US, displayUnitPriceCents / 100.0, remainingInUnit)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) {
+                                    FreshStockColors.ErrorRed
+                                } else {
+                                    FreshStockColors.GreenPrimary
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Keep and close", tint = FreshStockColors.NavyDark)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = priceInput,
+                            onValueChange = onPriceChange,
+                            label = { Text("Price ($currencyTag)", maxLines = 1, softWrap = false) },
+                            trailingIcon = {
+                                if (priceInput.isNotEmpty()) {
+                                    IconButton(onClick = { onPriceChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear price", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = FreshStockColors.GreenPrimary,
+                                unfocusedBorderColor = FreshStockColors.NavyMuted
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(priceFocusRequester)
+                        )
+
+                        OutlinedTextField(
+                            value = massInput,
+                            onValueChange = onMassChange,
+                            label = {
+                                Text(
+                                    if (isPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            trailingIcon = {
+                                if (massInput.isNotEmpty()) {
+                                    IconButton(onClick = { onMassChange("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear quantity", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Decimal,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = FreshStockColors.NavyDark,
+                                unfocusedBorderColor = FreshStockColors.NavyMuted
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(massFocusRequester)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (availableUnits.size > 1) {
+                            availableUnits.forEach { unit ->
+                                FilterChip(
+                                    selected = unit.code == selectedMassUnit.code,
+                                    onClick = { onSelectUnit(unit) },
+                                    label = { Text(unit.code, fontWeight = FontWeight.SemiBold) }
+                                )
+                            }
+                        }
+                        val presetValues = if (isPiece) listOf("1", "2", "5") else listOf("0.50", "1.00", "2.00")
+                        val presetSuffix = if (isPiece) "pc" else selectedMassUnit.code.lowercase()
+                        presetValues.forEach { preset ->
+                            FilterChip(
+                                selected = massInput == preset,
+                                onClick = { onMassChange(preset) },
+                                label = { Text("$preset $presetSuffix", maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+
+                    if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) {
+                        Surface(
+                            color = FreshStockColors.ErrorSoft,
+                            shape = ContinuousRoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = when {
+                                    selectedUnpriced -> "Set this product's selling price in Stock before adding to cart."
+                                    selectedOutOfStock -> "No stock on hand (%.2f $unitCode). Receive stock first."
+                                        .format(Locale.US, remainingInUnit)
+                                    else -> "Requested quantity exceeds remaining available stock (%.2f $unitCode)."
+                                        .format(Locale.US, remainingInUnit)
+                                },
+                                color = FreshStockColors.ErrorRed,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Keep & Close", fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = onAddToCart,
+                            enabled = canAddToCart,
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add to Cart", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
