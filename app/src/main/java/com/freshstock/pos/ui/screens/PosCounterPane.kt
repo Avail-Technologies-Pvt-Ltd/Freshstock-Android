@@ -363,12 +363,15 @@ fun PosCounterPane(
         (selectedPayment.methodCode != "CASH" || cashTenderedCents >= totalDisplayCents)
 
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // LEFT / CENTER WIREFRAME AREA (~64% width)
+        // LEFT / CENTER POS FLOW:
+        // 1) Top: Product Search & Category Filters
+        // 2) Middle: Scrollable 3-Column Product Grid
+        // 3) Bottom Dock: Payment + Unit + Mass + Price + Add to Cart
         Column(
             modifier = Modifier.weight(0.64f).fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // ROW 1: [USD CASH v] [ 9.00 ] [ KGS v ] [ 3.34 ]
+            // 1. TOP CARD: Product Search + Category Filters
             Card(
                 shape = ContinuousRoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
@@ -377,268 +380,34 @@ fun PosCounterPane(
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // 1. Combined [Currency, Payment Method] Dropdown
-                        Box(modifier = Modifier.weight(0.28f)) {
-                            Surface(
-                                color = FreshStockColors.NavyDark,
-                                shape = ContinuousRoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(56.dp)
-                                    .clip(ContinuousRoundedCornerShape(12.dp))
-                                    .clickable { paymentMenuOpen = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            "PAYMENT",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = FreshStockColors.NavyMuted
-                                        )
-                                        Text(
-                                            selectedPayment.chipLabel,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Payment Method", tint = Color.White)
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = FreshStockColors.NavyDark) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = FreshStockColors.TextSecondary)
                                 }
                             }
-                            DropdownMenu(expanded = paymentMenuOpen, onDismissRequest = { paymentMenuOpen = false }) {
-                                paymentOptions.forEach { option ->
-                                    val isChosen = option.currency.code == selectedPayment.currency.code &&
-                                        option.methodCode == selectedPayment.methodCode
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                option.dropdownLabel,
-                                                fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedPayment = option
-                                            paymentMenuOpen = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        },
+                        placeholder = { Text("PRODUCT SEARCH (Name, SKU or Barcode)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        singleLine = true,
+                        shape = ContinuousRoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = Color.White,
+                            unfocusedContainerColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                        // 2. Selling Price Input Box (prefilled from cut price)
-                        OutlinedTextField(
-                            value = priceInput,
-                            onValueChange = { raw ->
-                                priceInput = raw
-                                lastEditedSource = PosEntrySource.PRICE
-                                recalculateMassFromPrice(raw, selectedProduct, selectedMassUnit, selectedCurrency)
-                            },
-                            label = { Text("Price (${selectedPayment.currencyTag})", maxLines = 1, softWrap = false) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = ContinuousRoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = FreshStockColors.GreenPrimary,
-                                unfocusedBorderColor = FreshStockColors.NavyMuted,
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White
-                            ),
-                            modifier = Modifier.weight(0.24f)
-                        )
-
-                        // 3. Mass Unit Dropdown (KGS)
-                        Box(modifier = Modifier.weight(0.22f)) {
-                            Surface(
-                                color = FreshStockColors.NavyMid,
-                                shape = ContinuousRoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(56.dp)
-                                    .clip(ContinuousRoundedCornerShape(12.dp))
-                                    .clickable { massUnitMenuOpen = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            if (selectedIsPiece) "SELL UNIT" else "MASS UNIT",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = FreshStockColors.NavyMuted
-                                        )
-                                        Text(
-                                            if (selectedMassUnit.code == "PIECE") "PCS" else selectedMassUnit.code,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Unit", tint = Color.White)
-                                }
-                            }
-                            DropdownMenu(expanded = massUnitMenuOpen, onDismissRequest = { massUnitMenuOpen = false }) {
-                                availableUnitsForSelected.forEach { unit ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                if (unit.code.equals("PIECE", true)) "PIECE - Sold per Piece (PCS)"
-                                                else "${unit.code} - ${unit.label} (${unit.gramsPerUnit}g)",
-                                                fontWeight = if (unit.code == selectedMassUnit.code) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedMassUnit = unit
-                                            massUnitMenuOpen = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        // 4. Mass / Quantity Input Box
-                        OutlinedTextField(
-                            value = massInput,
-                            onValueChange = { raw ->
-                                massInput = raw
-                                lastEditedSource = PosEntrySource.MASS
-                                recalculatePriceFromMass(raw, selectedProduct, selectedMassUnit, selectedCurrency)
-                            },
-                            label = {
-                                Text(
-                                    if (selectedIsPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = ContinuousRoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = FreshStockColors.NavyDark,
-                                unfocusedBorderColor = FreshStockColors.NavyMuted,
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White
-                            ),
-                            modifier = Modifier.weight(0.28f)
-                        )
-                    }
-
-                    // ROW 2: [ PRODUCT SEARCH ] [ ADD TO CART ]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = FreshStockColors.NavyDark) },
-                            placeholder = { Text("PRODUCT SEARCH (Name, SKU or Barcode)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            singleLine = true,
-                            shape = ContinuousRoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White
-                            ),
-                            modifier = Modifier.weight(0.68f)
-                        )
-
-                        Button(
-                            onClick = ::addCurrentSelectionToCart,
-                            enabled = canAddSelectionToCart,
-                            shape = ContinuousRoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                            modifier = Modifier
-                                .weight(0.32f)
-                                .height(56.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                when {
-                                    selectedUnpriced -> "SET PRICE IN STOCK"
-                                    selectedOutOfStock -> "OUT OF STOCK"
-                                    else -> "ADD TO CART"
-                                },
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) {
-                        val remainingInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, selectedMassUnit.gramsPerUnit)
-                        val unitLabel = if (selectedIsPiece) "PCS" else selectedMassUnit.code
-                        Surface(
-                            color = FreshStockColors.ErrorSoft,
-                            shape = ContinuousRoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = when {
-                                    selectedUnpriced -> "${selectedProduct?.name} has a selling price of 0.00. Set its selling price in Stock before selling."
-                                    selectedOutOfStock -> "${selectedProduct?.name} has 0.00 $unitLabel on hand. Receive stock before selling so FIFO profit stays accurate."
-                                    else -> "Cannot add more ${selectedProduct?.name}: only %.2f %s remaining in stock after items already in cart."
-                                        .format(Locale.US, remainingInUnit, unitLabel)
-                                },
-                                color = FreshStockColors.ErrorRed,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
-                    // Compact selected cut status & category chips
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        selectedProduct?.let { prod ->
-                            val isPieceProd = prod.baseUom.equals("PIECE", ignoreCase = true)
-                            val dispUnitCents = CurrencyConverter.toDisplayCents(prod.sellPriceCents, selectedCurrency.ratePerUsd)
-                            val unitForAvail = if (isPieceProd) pieceUnit else selectedMassUnit
-                            val availInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, unitForAvail.gramsPerUnit)
-                            val availCode = if (isPieceProd) "PCS" else unitForAvail.code
-                            Surface(
-                                color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorSoft else FreshStockColors.GreenSoft,
-                                shape = ContinuousRoundedCornerShape(8.dp)
-                            ) {
-                                Text(
-                                    text = "Selected: ${prod.name} (${selectedCurrency.code} %.2f / ${prod.baseUom} • %.2f $availCode avail)".format(
-                                        Locale.US,
-                                        dispUnitCents / 100.0,
-                                        availInUnit
-                                    ),
-                                    color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorRed else FreshStockColors.GreenOnSoft,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-
                         FilterChip(
                             selected = selectedCategoryId == null,
                             onClick = { selectedCategoryId = null },
@@ -655,7 +424,7 @@ fun PosCounterPane(
                 }
             }
 
-            // ROWS 3-4: 3-Column Product Grid
+            // 2. MIDDLE: Scrollable 3-Column Product Grid
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier.weight(1f),
@@ -775,6 +544,280 @@ fun PosCounterPane(
                                     softWrap = false
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // 3. BOTTOM DOCK: [Payment] [Unit] [Mass] [Price] + Selected Status + [ADD TO CART]
+            Card(
+                shape = ContinuousRoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
+                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) {
+                        val remainingInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, selectedMassUnit.gramsPerUnit)
+                        val unitLabel = if (selectedIsPiece) "PCS" else selectedMassUnit.code
+                        Surface(
+                            color = FreshStockColors.ErrorSoft,
+                            shape = ContinuousRoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = when {
+                                    selectedUnpriced -> "${selectedProduct?.name} has a selling price of 0.00. Set its selling price in Stock before selling."
+                                    selectedOutOfStock -> "${selectedProduct?.name} has 0.00 $unitLabel on hand. Receive stock before selling so FIFO profit stays accurate."
+                                    else -> "Cannot add more ${selectedProduct?.name}: only %.2f %s remaining in stock after items already in cart."
+                                        .format(Locale.US, remainingInUnit, unitLabel)
+                                },
+                                color = FreshStockColors.ErrorRed,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // 1. Combined [Currency, Payment Method] Dropdown
+                        Box(modifier = Modifier.weight(0.28f)) {
+                            Surface(
+                                color = FreshStockColors.NavyDark,
+                                shape = ContinuousRoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clip(ContinuousRoundedCornerShape(12.dp))
+                                    .clickable { paymentMenuOpen = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            "PAYMENT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = FreshStockColors.NavyMuted
+                                        )
+                                        Text(
+                                            selectedPayment.chipLabel,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Payment Method", tint = Color.White)
+                                }
+                            }
+                            DropdownMenu(expanded = paymentMenuOpen, onDismissRequest = { paymentMenuOpen = false }) {
+                                paymentOptions.forEach { option ->
+                                    val isChosen = option.currency.code == selectedPayment.currency.code &&
+                                        option.methodCode == selectedPayment.methodCode
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                option.dropdownLabel,
+                                                fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedPayment = option
+                                            paymentMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2. Mass Unit Dropdown (KGS)
+                        Box(modifier = Modifier.weight(0.20f)) {
+                            Surface(
+                                color = FreshStockColors.NavyMid,
+                                shape = ContinuousRoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clip(ContinuousRoundedCornerShape(12.dp))
+                                    .clickable { massUnitMenuOpen = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            if (selectedIsPiece) "SELL UNIT" else "MASS UNIT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = FreshStockColors.NavyMuted
+                                        )
+                                        Text(
+                                            if (selectedMassUnit.code == "PIECE") "PCS" else selectedMassUnit.code,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Select Unit", tint = Color.White)
+                                }
+                            }
+                            DropdownMenu(expanded = massUnitMenuOpen, onDismissRequest = { massUnitMenuOpen = false }) {
+                                availableUnitsForSelected.forEach { unit ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (unit.code.equals("PIECE", true)) "PIECE - Sold per Piece (PCS)"
+                                                else "${unit.code} - ${unit.label} (${unit.gramsPerUnit}g)",
+                                                fontWeight = if (unit.code == selectedMassUnit.code) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedMassUnit = unit
+                                            massUnitMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. Mass / Quantity Input Box
+                        OutlinedTextField(
+                            value = massInput,
+                            onValueChange = { raw ->
+                                massInput = raw
+                                lastEditedSource = PosEntrySource.MASS
+                                recalculatePriceFromMass(raw, selectedProduct, selectedMassUnit, selectedCurrency)
+                            },
+                            label = {
+                                Text(
+                                    if (selectedIsPiece) "Qty (PCS)" else "Mass (${selectedMassUnit.code})",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = FreshStockColors.NavyDark,
+                                unfocusedBorderColor = FreshStockColors.NavyMuted,
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White
+                            ),
+                            modifier = Modifier.weight(0.26f)
+                        )
+
+                        // 4. Selling Price Input Box (prefilled from cut price / bidirectionally synced)
+                        OutlinedTextField(
+                            value = priceInput,
+                            onValueChange = { raw ->
+                                priceInput = raw
+                                lastEditedSource = PosEntrySource.PRICE
+                                recalculateMassFromPrice(raw, selectedProduct, selectedMassUnit, selectedCurrency)
+                            },
+                            label = { Text("Price (${selectedPayment.currencyTag})", maxLines = 1, softWrap = false) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = FreshStockColors.GreenPrimary,
+                                unfocusedBorderColor = FreshStockColors.NavyMuted,
+                                focusedContainerColor = Color.White,
+                                unfocusedContainerColor = Color.White
+                            ),
+                            modifier = Modifier.weight(0.26f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(0.62f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            selectedProduct?.let { prod ->
+                                val isPieceProd = prod.baseUom.equals("PIECE", ignoreCase = true)
+                                val dispUnitCents = CurrencyConverter.toDisplayCents(prod.sellPriceCents, selectedCurrency.ratePerUsd)
+                                val unitForAvail = if (isPieceProd) pieceUnit else selectedMassUnit
+                                val availInUnit = MassUnitConverter.fromBaseGrams(selectedRemainingGrams, unitForAvail.gramsPerUnit)
+                                val availCode = if (isPieceProd) "PCS" else unitForAvail.code
+                                Surface(
+                                    color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorSoft else FreshStockColors.GreenSoft,
+                                    shape = ContinuousRoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${prod.name}: ${selectedCurrency.code} %.2f/${prod.baseUom} (%.2f $availCode avail)".format(
+                                            Locale.US,
+                                            dispUnitCents / 100.0,
+                                            availInUnit
+                                        ),
+                                        color = if (selectedUnpriced || selectedOutOfStock || selectionExceedsStock) FreshStockColors.ErrorRed else FreshStockColors.GreenOnSoft,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            val presetValues = if (selectedIsPiece) listOf("1", "2", "5") else listOf("0.50", "1.00", "2.00")
+                            val presetLabelSuffix = if (selectedIsPiece) "pc" else selectedMassUnit.code.lowercase()
+                            presetValues.forEach { preset ->
+                                FilterChip(
+                                    selected = massInput == preset && lastEditedSource == PosEntrySource.MASS,
+                                    onClick = {
+                                        massInput = preset
+                                        lastEditedSource = PosEntrySource.MASS
+                                        recalculatePriceFromMass(preset, selectedProduct, selectedMassUnit, selectedCurrency)
+                                    },
+                                    label = { Text("$preset $presetLabelSuffix", maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = ::addCurrentSelectionToCart,
+                            enabled = canAddSelectionToCart,
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                            modifier = Modifier
+                                .weight(0.38f)
+                                .height(54.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    selectedUnpriced -> "SET PRICE IN STOCK"
+                                    selectedOutOfStock -> "OUT OF STOCK"
+                                    else -> "ADD TO CART"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
