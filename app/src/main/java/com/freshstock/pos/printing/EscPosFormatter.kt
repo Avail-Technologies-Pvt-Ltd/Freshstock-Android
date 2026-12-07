@@ -40,6 +40,12 @@ data class DayEndCashflowDetailRow(
     val amountCents: Long
 )
 
+enum class ReportPeriodMode(val shortLabel: String, val reportTitle: String, val reportFooter: String) {
+    DAY_END("Day-End", "DAY-END SUMMARY REPORT", "FreshStock POS End of Day"),
+    MONTH_END("Month-End", "MONTH-END SUMMARY REPORT", "FreshStock POS Month-End"),
+    ANNUAL("Annual", "ANNUAL SUMMARY REPORT", "FreshStock POS Annual Report")
+}
+
 data class DayEndReportData(
     val companyName: String,
     val branchName: String,
@@ -65,7 +71,9 @@ data class DayEndReportData(
     val cashflowInflowCents: Long,
     val cashflowOutflowCents: Long,
     val netCashflowCents: Long,
-    val cashflowDetails: List<DayEndCashflowDetailRow>
+    val cashflowDetails: List<DayEndCashflowDetailRow>,
+    val reportTitle: String = ReportPeriodMode.DAY_END.reportTitle,
+    val reportFooter: String = ReportPeriodMode.DAY_END.reportFooter
 )
 
 data class StockSummaryPrintData(
@@ -338,12 +346,12 @@ class EscPosFormatter(widthMm: Int = 58) {
         writeBytes(0x1B, 0x45, 0x00)
         writeLine(data.branchName.take(columns))
         if (data.phone.isNotBlank()) writeLine("Tel: ${data.phone}".take(columns))
-        writeLine("DAY-END SUMMARY REPORT")
+        writeLine(data.reportTitle.take(columns))
         writeLine("=".repeat(columns))
 
         writeBytes(0x1B, 0x61, 0x00)
         val genStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(data.generatedAtMillis))
-        writeLine("Date: ${data.reportDateLabel}")
+        writeLine("Period: ${data.reportDateLabel}".take(columns))
         writeLine("By:   ${data.generatedBy}".take(columns))
         writeLine("Prnt: $genStr")
         writeLine("-".repeat(columns))
@@ -396,7 +404,7 @@ class EscPosFormatter(widthMm: Int = 58) {
         }
         writeLine("=".repeat(columns))
         writeBytes(0x1B, 0x61, 0x01)
-        writeLine("FreshStock POS End of Day")
+        writeLine(data.reportFooter.take(columns))
         writeLine("")
         writeLine("")
         writeBytes(0x1D, 0x56, 0x42, 0x00)

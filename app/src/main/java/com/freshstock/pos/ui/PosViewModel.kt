@@ -1,11 +1,18 @@
 package com.freshstock.pos.ui
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.OneTimeWorkRequestBuilder
@@ -81,8 +88,10 @@ import com.freshstock.pos.preferences.AppPreferencesStore
 import com.freshstock.pos.printing.PrinterProfile
 import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.printing.PrinterSettingsStore
+import com.freshstock.pos.printing.PrinterTarget
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
+import com.freshstock.pos.printing.ReportPeriodMode
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
 import com.freshstock.pos.printing.ThermalPrinterService
@@ -220,7 +229,8 @@ data class RolePermissions(
 
 data class PairedBtDeviceUi(
     val name: String,
-    val mac: String
+    val mac: String,
+    val isPaired: Boolean = true
 )
 
 data class SalesTrendBucketUi(
@@ -279,6 +289,10 @@ data class PosUiState(
     val productShrinkage: Map<String, ProductShrinkageRow> = emptyMap(),
     val reportDaysBack: Int = 7, // 0 = Today, 7 = 7 Days, 30 = 30 Days, 3650 = All
     val dayEndDateMillis: Long = System.currentTimeMillis(),
+    val dayEndPeriodMode: ReportPeriodMode = ReportPeriodMode.DAY_END,
+    val reportYear: Int = Calendar.getInstance().get(Calendar.YEAR),
+    val reportMonth: Int = Calendar.getInstance().get(Calendar.MONTH) + 1,
+    val reportDay: Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
     val dayEndReport: DayEndReportData? = null,
     val backups: List<LocalBackupEntity> = emptyList(),
     val printJobs: List<PrintJobEntity> = emptyList(),
@@ -286,6 +300,9 @@ data class PosUiState(
     val printerProfiles: List<PrinterProfile> = emptyList(),
     val appPreferences: AppPreferences = AppPreferences(),
     val pairedBtDevices: List<PairedBtDeviceUi> = emptyList(),
+    val isBluetoothSupported: Boolean = true,
+    val isBluetoothEnabled: Boolean = true,
+    val isScanningBluetooth: Boolean = false,
     val statusMessage: String? = null,
     val isBusy: Boolean = false
 ) {
@@ -363,6 +380,11 @@ class PosViewModel @Inject constructor(
 
     private var autoSyncJob: Job? = null
     private var inactivityJob: Job? = null
+    private var reportsRefreshJob: Job? = null
+    private var btScanJob: Job? = null
+    private var btDiscoveryReceiver: BroadcastReceiver? = null
+    private var lastTouchRecordMs: Long = 0L
+    private var checkoutInProgress: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -403,7 +425,10 @@ class PosViewModel @Inject constructor(
                     viewModelScope.launch { runCatching { syncClient.pingSubscription() } }
                 }
             }
-            LocalBackupWorker.syncSchedule(context, _uiState.value.appPreferences.autoBackupDaily)
+            LocalBackupWorker.syncSchedule(
+                context,
+                _uiState.value.appPreferences.autoBackupDaily || _uiState.value.appPreferences.autoBackupCloud
+            )
             observeDatabaseFlows()
             refreshAll()
             _uiState.update {
@@ -650,7 +675,7 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             salesDao.observeRecentSales(200).collect { sales ->
                 _uiState.update { it.copy(recentSales = sales) }
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
             }
         }
         viewModelScope.launch {
@@ -671,13 +696,13 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             expenseDao.observeExpenses().collect { exps ->
                 _uiState.update { it.copy(expenses = exps) }
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
             }
         }
         viewModelScope.launch {
             expenseDao.observeExpensePayments().collect { pays ->
                 _uiState.update { it.copy(expensePayments = pays) }
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
             }
         }
         viewModelScope.launch {
@@ -704,18 +729,31 @@ class PosViewModel @Inject constructor(
                 viewModelScope.launch {
                     inventoryDao.observeAllBatches(cfg.branchId).collect { batchList ->
                         _uiState.update { it.copy(batches = batchList) }
-                        refreshOfflineReports(_uiState.value.reportDaysBack)
+                        scheduleReportsRefresh(_uiState.value.reportDaysBack)
                     }
                 }
             }
-            refreshOfflineReports(_uiState.value.reportDaysBack)
+            scheduleReportsRefresh(_uiState.value.reportDaysBack, immediate = true)
             loadPairedBluetoothDevices()
         }
     }
 
     fun setReportDaysBack(daysBack: Int) {
         _uiState.update { it.copy(reportDaysBack = daysBack) }
-        viewModelScope.launch { refreshOfflineReports(daysBack) }
+        scheduleReportsRefresh(daysBack, immediate = true)
+    }
+
+    private fun scheduleReportsRefresh(
+        daysBack: Int = _uiState.value.reportDaysBack,
+        immediate: Boolean = false
+    ) {
+        reportsRefreshJob?.cancel()
+        reportsRefreshJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(150L)
+            }
+            refreshOfflineReports(daysBack)
+        }
     }
 
     private suspend fun refreshOfflineReports(daysBack: Int) {
@@ -742,13 +780,16 @@ class PosViewModel @Inject constructor(
         val custReturns = reportsDao.getCustomerReturnsInRange(startMs, endMs).returnCents
         val prodShrinkage = reportsDao.getProductShrinkageInRange(startMs, endMs).associateBy { it.productId }
         val rangeSales = salesDao.getSalesInRange(startMs, endMs).filter { it.status == "COMPLETED" }
-        val trendBuckets = buildTrendBuckets(daysBack, startMs, endMs, rangeSales)
-        val dayEnd = runCatching {
-            posRepository.buildDayEndReportData(
-                dateMillis = _uiState.value.dayEndDateMillis,
-                generatedBy = _uiState.value.activeUser?.fullName ?: "Operator"
-            )
-        }.getOrNull()
+        val trendBuckets = withContext(Dispatchers.Default) {
+            buildTrendBuckets(daysBack, startMs, endMs, rangeSales)
+        }
+        val dayEnd = withContext(Dispatchers.IO) {
+            val st = _uiState.value
+            val who = st.activeUser?.fullName ?: "Operator"
+            runCatching {
+                buildPeriodReportFor(st.dayEndPeriodMode, st.reportYear, st.reportMonth, st.reportDay, st.dayEndDateMillis, who)
+            }.getOrNull()
+        }
 
         _uiState.update {
             it.copy(
@@ -894,7 +935,9 @@ class PosViewModel @Inject constructor(
     }
 
     suspend fun authenticateWithPortalOtpFallback(username: String, password: String): UserEntity? {
-        authenticateWithCredentials(username, password)?.let { return it }
+        withContext(Dispatchers.Default) {
+            authenticateWithCredentials(username, password)
+        }?.let { return it }
         val cleanUser = username.trim().lowercase()
         val cleanPass = password.trim()
         if (cleanUser.isBlank() || cleanPass.isBlank()) return null
@@ -990,6 +1033,9 @@ class PosViewModel @Inject constructor(
 
     fun recordUserActivity() {
         if (!_uiState.value.isAuthenticated) return
+        val now = System.currentTimeMillis()
+        if (now - lastTouchRecordMs < 5_000L) return
+        lastTouchRecordMs = now
         appPreferencesStore.touchSessionActivity()
     }
 
@@ -1267,7 +1313,10 @@ class PosViewModel @Inject constructor(
             inactivityTimeoutMinutes = updated.inactivityTimeoutMinutes.coerceIn(0, 1440)
         )
         appPreferencesStore.save(cleanUpdated)
-        LocalBackupWorker.syncSchedule(context, cleanUpdated.autoBackupDaily)
+        LocalBackupWorker.syncSchedule(
+            context,
+            cleanUpdated.autoBackupDaily || cleanUpdated.autoBackupCloud
+        )
         SummarySyncWorker.schedulePeriodic(context, cleanUpdated.syncIntervalMinutes)
         startAutoSyncLoop(cleanUpdated.syncIntervalMinutes)
         if (_uiState.value.isAuthenticated) {
@@ -1303,6 +1352,28 @@ class PosViewModel @Inject constructor(
                     syncClient.pingSubscription()
                     syncClient.pushSyncedStaff()
                     syncClient.pullCatalogDelta()
+                    val prefsNow = _uiState.value.appPreferences
+                    val cloudIntervalMs = TimeUnit.HOURS.toMillis(6)
+                    if (prefsNow.autoBackupCloud &&
+                        System.currentTimeMillis() - appPreferencesStore.getLastCloudBackupAtMs() >= cloudIntervalMs
+                    ) {
+                        val rec = backupManager.createBackup(
+                            triggerType = "AUTO_CLOUD",
+                            externalDirectoryUri = null,
+                            keepCount = prefsNow.backupRetentionCount
+                        )
+                        backupManager.getInternalBackupFile(rec.fileName)?.let { zipFile ->
+                            val res = syncClient.uploadDatabaseBackup(
+                                zipFile = zipFile,
+                                schemaVersion = rec.schemaVersion,
+                                checksumSha256 = rec.checksumSha256,
+                                triggerType = "AUTO_CLOUD"
+                            )
+                            if (res.isSuccess) {
+                                appPreferencesStore.markCloudBackupSuccess()
+                            }
+                        }
+                    }
                 }
                 val updatedCfg = reportsDao.getDeviceConfig()
                 if (updatedCfg != null) {
@@ -1378,7 +1449,7 @@ class PosViewModel @Inject constructor(
                 updatedAt = System.currentTimeMillis()
             )
             val saved = posRepository.saveProductWithCategory(prod, newCategoryName)
-            refreshOfflineReports(_uiState.value.reportDaysBack)
+            scheduleReportsRefresh(_uiState.value.reportDaysBack)
             _uiState.update { it.copy(statusMessage = "Saved product '${saved.name}'.") }
         }
     }
@@ -1525,10 +1596,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.adjustStockFifo(productId, deltaGrams, unitCostUsdCents, reason, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Stock adjusted & logged.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Adjustment error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not adjust stock right now.")) }
             }
         }
     }
@@ -1540,10 +1611,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.markBatchExpired(batchId, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Batch marked expired & deducted.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Batch error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not mark batch expired.")) }
             }
         }
     }
@@ -1560,10 +1631,10 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 posRepository.updateProductStockSettings(productId, sellPriceCents, lowStockBaseQty, lowStockBaseQty, isActive)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Updated selling price, low stock alert & POS status.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Update failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not update product settings.")) }
             }
         }
     }
@@ -1597,7 +1668,7 @@ class PosViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Failed to save company details: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not save company details.")) }
             }
         }
     }
@@ -1640,7 +1711,7 @@ class PosViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Logo upload failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not upload the selected logo image.")) }
             }
         }
     }
@@ -1663,7 +1734,7 @@ class PosViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Failed to remove company logo: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not remove company logo.")) }
             }
         }
     }
@@ -1707,10 +1778,10 @@ class PosViewModel @Inject constructor(
                     userId = userId,
                     paidAt = paidAt
                 )
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Saved expense '${exp.item}' (${exp.status}).") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Expense error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not save expense.")) }
             }
         }
     }
@@ -1727,10 +1798,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-owner-1"
                 posRepository.addExpensePayment(expenseId, amountCents, method, reference, userId, paidAt)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Expense payment recorded.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Payment error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not record expense payment.")) }
             }
         }
     }
@@ -1749,7 +1820,7 @@ class PosViewModel @Inject constructor(
                 posRepository.updateExpenseRecurrence(expenseId, isRecurring, frequency, intervalDays, autoMarkPaid, defaultMethod)
                 _uiState.update { it.copy(statusMessage = "Updated recurring schedule.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Recurrence update failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not update recurring schedule.")) }
             }
         }
     }
@@ -1761,7 +1832,7 @@ class PosViewModel @Inject constructor(
                 val cat = posRepository.saveExpenseCategory(categoryId, name, description)
                 _uiState.update { it.copy(statusMessage = "Saved expense category '${cat.name}'.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Category error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not save expense category.")) }
             }
         }
     }
@@ -1790,13 +1861,101 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    private suspend fun buildPeriodReportFor(
+        mode: ReportPeriodMode,
+        year: Int,
+        month: Int,
+        day: Int,
+        dateMillis: Long,
+        generatedBy: String
+    ): DayEndReportData = when (mode) {
+        ReportPeriodMode.DAY_END -> posRepository.buildDayEndReportData(dateMillis, generatedBy)
+        ReportPeriodMode.MONTH_END -> posRepository.buildMonthEndReportData(year, month, generatedBy)
+        ReportPeriodMode.ANNUAL -> posRepository.buildAnnualReportData(year, generatedBy)
+    }
+
     fun selectDayEndDate(dateMillis: Long) {
-        _uiState.update { it.copy(dayEndDateMillis = dateMillis) }
+        val cal = Calendar.getInstance().apply { timeInMillis = dateMillis }
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        selectReportPeriod(_uiState.value.dayEndPeriodMode, y, m, d)
+    }
+
+    fun selectReportPeriod(mode: ReportPeriodMode, year: Int, month: Int, day: Int) {
+        val safeYear = year.coerceIn(2000, 2100)
+        val safeMonth = month.coerceIn(1, 12)
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, safeYear)
+            set(Calendar.MONTH, safeMonth - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        val safeDay = day.coerceIn(1, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+        cal.set(Calendar.DAY_OF_MONTH, safeDay)
+        val targetMillis = cal.timeInMillis
+        _uiState.update {
+            it.copy(
+                dayEndPeriodMode = mode,
+                dayEndDateMillis = targetMillis,
+                reportYear = safeYear,
+                reportMonth = safeMonth,
+                reportDay = safeDay
+            )
+        }
         viewModelScope.launch {
-            val report = runCatching {
-                posRepository.buildDayEndReportData(dateMillis, _uiState.value.activeUser?.fullName ?: "Operator")
-            }.getOrNull()
+            val report = withContext(Dispatchers.IO) {
+                val who = _uiState.value.activeUser?.fullName ?: "Operator"
+                runCatching { buildPeriodReportFor(mode, safeYear, safeMonth, safeDay, targetMillis, who) }.getOrNull()
+            }
             _uiState.update { it.copy(dayEndReport = report) }
+        }
+    }
+
+    fun printPeriodicReportToPos(mode: ReportPeriodMode, year: Int, month: Int, day: Int) {
+        val safeYear = year.coerceIn(2000, 2100)
+        val safeMonth = month.coerceIn(1, 12)
+        val cal = Calendar.getInstance().apply {
+            clear()
+            set(Calendar.YEAR, safeYear)
+            set(Calendar.MONTH, safeMonth - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+        }
+        val safeDay = day.coerceIn(1, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
+        cal.set(Calendar.DAY_OF_MONTH, safeDay)
+        val targetMillis = cal.timeInMillis
+        viewModelScope.launch {
+            runCatching {
+                val who = _uiState.value.activeUser?.fullName ?: "Operator"
+                val report = withContext(Dispatchers.IO) {
+                    buildPeriodReportFor(mode, safeYear, safeMonth, safeDay, targetMillis, who)
+                }
+                posRepository.queueDayEndPrint(report)
+                val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
+                val note = if (target != null) {
+                    val printed = printerService.flushPrintQueue(target)
+                    if (printed > 0) "${mode.shortLabel} (${report.reportDateLabel}) printed to POS printer."
+                    else "${mode.shortLabel} (${report.reportDateLabel}) print queued (printer offline)."
+                } else {
+                    "${mode.shortLabel} (${report.reportDateLabel}) print queued."
+                }
+                _uiState.update {
+                    it.copy(
+                        dayEndPeriodMode = mode,
+                        dayEndDateMillis = targetMillis,
+                        reportYear = safeYear,
+                        reportMonth = safeMonth,
+                        reportDay = safeDay,
+                        dayEndReport = report,
+                        printJobs = reportsDao.getRecentPrintJobs(),
+                        statusMessage = note
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(statusMessage = friendlyErrorMessage(err, "Could not print ${mode.shortLabel} report."))
+                }
+            }
         }
     }
 
@@ -1805,27 +1964,28 @@ class PosViewModel @Inject constructor(
             runCatching {
                 posRepository.queueDayEndPrint(data)
                 val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
+                val label = _uiState.value.dayEndPeriodMode.shortLabel
                 val note = if (target != null) {
                     val printed = printerService.flushPrintQueue(target)
-                    if (printed > 0) "Day-End report printed." else "Day-End print queued (printer offline)."
+                    if (printed > 0) "$label report printed." else "$label print queued (printer offline)."
                 } else {
-                    "Day-End print queued."
+                    "$label print queued."
                 }
                 _uiState.update { it.copy(printJobs = reportsDao.getRecentPrintJobs(), statusMessage = note) }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Day-End print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not print report.")) }
             }
         }
     }
 
     fun shareDayEndPng(data: DayEndReportData) {
         runCatching { DayEndReportGenerator.shareAsPng(context, data) }
-            .onFailure { err -> _uiState.update { it.copy(statusMessage = "PNG export failed: ${err.message}") } }
+            .onFailure { err -> _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not export PNG report.")) } }
     }
 
     fun shareDayEndPdf(data: DayEndReportData) {
         runCatching { DayEndReportGenerator.shareAsPdf(context, data) }
-            .onFailure { err -> _uiState.update { it.copy(statusMessage = "PDF export failed: ${err.message}") } }
+            .onFailure { err -> _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not export PDF report.")) } }
     }
 
     fun updateProductPriceAndThresholds(
@@ -1839,10 +1999,10 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 posRepository.updateProductPriceAndThresholds(productId, sellPriceCents, lowStockBaseQty, lowStockBaseQty)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Updated selling price & low stock alert.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Update failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not update product pricing.")) }
             }
         }
     }
@@ -1853,10 +2013,10 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 posRepository.applyMassPriceUpdates(updates)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Applied bulk price updates to ${updates.size} product(s).") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Mass pricing failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not apply mass price updates.")) }
             }
         }
     }
@@ -1886,10 +2046,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.recordBatchAdjustment(batchId, isIncrease, qtyMilli, reasonId, reasonName, notes, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Batch adjustment recorded & audited.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Adjustment error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not record batch adjustment.")) }
             }
         }
     }
@@ -1901,10 +2061,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.reverseBatchAdjustment(adjustmentId, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Adjustment reversed & batch restored.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Reversal error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not reverse batch adjustment.")) }
             }
         }
     }
@@ -1935,10 +2095,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.recordReturnOut(batchId, qtyMilli, supplierId, reasonId, reasonName, createSupplierCredit, notes, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Supplier Return Out recorded from batch.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Return Out failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not record supplier return.")) }
             }
         }
     }
@@ -1958,7 +2118,7 @@ class PosViewModel @Inject constructor(
                 posRepository.addSupplierCreditNote(supplierId, invoiceId, amountCents, reasonName, notes, userId)
                 _uiState.update { it.copy(statusMessage = "Supplier credit note saved.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Credit note error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not save supplier credit note.")) }
             }
         }
     }
@@ -1987,10 +2147,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.addSupplierInvoicePayment(invoiceId, amountCents, method, reference, userId, paidAt)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Supplier installment payment recorded.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Payment error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not record supplier payment.")) }
             }
         }
     }
@@ -2012,10 +2172,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 val note = posRepository.recordCustomerCreditNote(saleId, items, reasonName, notes, refundPaidImmediately, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Customer Credit Note ${note.noteNumber} issued.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Customer return error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not issue customer credit note.")) }
             }
         }
     }
@@ -2034,10 +2194,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 val tr = posRepository.dispatchStockTransfer(destinationBranchName, destinationBranchCode, carrierDriver, vehicleReg, notes, lines, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Dispatched transfer ${tr.reference} (${lines.size} batch lot(s)).") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Dispatch failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not dispatch stock transfer.")) }
             }
         }
     }
@@ -2057,10 +2217,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 val tr = posRepository.logIncomingStockTransfer(sourceBranchName, sourceBranchCode, referenceNumber, carrierDriver, vehicleReg, notes, lines, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Received transfer ${tr.reference} into active FIFO batches.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Incoming transfer error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not log incoming transfer.")) }
             }
         }
     }
@@ -2084,10 +2244,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
                 posRepository.cancelStockTransfer(transferId, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Transfer recalled & batches restored.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Recall failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not recall stock transfer.")) }
             }
         }
     }
@@ -2098,7 +2258,7 @@ class PosViewModel @Inject constructor(
                 posRepository.queueStockSummaryPrint(data)
                 flushPrintQueueInternal()
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not print stock summary.")) }
             }
         }
     }
@@ -2109,7 +2269,7 @@ class PosViewModel @Inject constructor(
                 posRepository.queueStockReconcilePrint(title, items)
                 flushPrintQueueInternal()
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not print reconcile sheet.")) }
             }
         }
     }
@@ -2120,7 +2280,7 @@ class PosViewModel @Inject constructor(
                 posRepository.queueReorderSlipPrint(items, totalEstCents, currencyCode)
                 flushPrintQueueInternal()
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not print reorder slip.")) }
             }
         }
     }
@@ -2131,7 +2291,7 @@ class PosViewModel @Inject constructor(
                 posRepository.queueProductLabelPrint(data)
                 flushPrintQueueInternal()
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Label print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not print product label.")) }
             }
         }
     }
@@ -2146,72 +2306,84 @@ class PosViewModel @Inject constructor(
         onSuccess: () -> Unit = {}
     ) {
         if (!ensureWritable()) return
-        if (cartItems.isEmpty()) return
+        if (cartItems.isEmpty() || checkoutInProgress) return
+        checkoutInProgress = true
         viewModelScope.launch {
-            runCatching {
-                val cfg = reportsDao.getDeviceConfig() ?: error("Device not configured")
-                val user = _uiState.value.activeUser ?: error("No active operator")
-                val shift = salesDao.getOpenShift() ?: ShiftEntity(
-                    id = UUID.randomUUID().toString(),
-                    companyId = cfg.companyId,
-                    branchId = cfg.branchId,
-                    terminalId = cfg.terminalId,
-                    openedBy = user.id,
-                    openingFloatCents = 5000L,
-                    openedAt = System.currentTimeMillis()
-                ).also { salesDao.insertShift(it) }
+            try {
+                runCatching {
+                    val cfg = reportsDao.getDeviceConfig() ?: error("Device must be configured before making sales.")
+                    val user = _uiState.value.activeUser ?: error("Please sign in again before checking out.")
+                    val shift = salesDao.getOpenShift() ?: ShiftEntity(
+                        id = UUID.randomUUID().toString(),
+                        companyId = cfg.companyId,
+                        branchId = cfg.branchId,
+                        terminalId = cfg.terminalId,
+                        openedBy = user.id,
+                        openingFloatCents = 5000L,
+                        openedAt = System.currentTimeMillis()
+                    ).also { salesDao.insertShift(it) }
 
-                val lines = cartItems.map {
-                    PosCartLineDraft(
-                        productId = it.product.id,
-                        baseQtySold = it.baseGrams,
-                        inputQtyMilli = (it.inputQtyDisplay * 1000.0).roundToLong(),
-                        inputUomCode = it.massUnitCode,
-                        unitPriceCents = it.product.sellPriceCents,
-                        overrideLineTotalCents = it.overrideLineTotalUsdCents
-                    )
-                }
-                val discountUsdCents = CurrencyConverter.toBaseUsdCents(discountDisplayCents, exchangeRate)
-                val netTotalUsdCents = (cartItems.sumOf { it.lineTotalUsdCents } - discountUsdCents).coerceAtLeast(0L)
-                val tenderedUsdCents = tenderedDisplayCents?.let { CurrencyConverter.toBaseUsdCents(it, exchangeRate) }
-
-                val sale = posRepository.completeSale(
-                    shiftId = shift.id,
-                    cashierId = user.id,
-                    cashierName = user.fullName,
-                    cartLines = lines,
-                    payments = listOf(
-                        PaymentDraft(
-                            method = paymentMethod,
-                            amountCents = netTotalUsdCents,
-                            tenderedCents = tenderedUsdCents
+                    val lines = cartItems.map {
+                        PosCartLineDraft(
+                            productId = it.product.id,
+                            baseQtySold = it.baseGrams,
+                            inputQtyMilli = (it.inputQtyDisplay * 1000.0).roundToLong(),
+                            inputUomCode = it.massUnitCode,
+                            unitPriceCents = it.product.sellPriceCents,
+                            overrideLineTotalCents = it.overrideLineTotalUsdCents
                         )
-                    ),
-                    discountCents = discountUsdCents,
-                    currencyCode = currencyCode,
-                    exchangeRate = exchangeRate
-                )
+                    }
+                    val discountUsdCents = CurrencyConverter.toBaseUsdCents(discountDisplayCents, exchangeRate)
+                    val netTotalUsdCents = (cartItems.sumOf { it.lineTotalUsdCents } - discountUsdCents).coerceAtLeast(0L)
+                    val tenderedUsdCents = tenderedDisplayCents?.let { CurrencyConverter.toBaseUsdCents(it, exchangeRate) }
 
-                val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
-                val printNote = if (!_uiState.value.appPreferences.autoPrintReceipt) {
-                    " (auto-print off, queued)"
-                } else if (target != null) {
-                    val printed = printerService.flushPrintQueue(target)
-                    if (printed > 0) " & printed" else " (print queued, printer offline)"
-                } else {
-                    " (receipt queued)"
-                }
-
-                _uiState.update {
-                    it.copy(
-                        statusMessage = "Transaction ${sale.receiptNumber} recorded$printNote",
-                        printJobs = reportsDao.getRecentPrintJobs()
+                    val sale = posRepository.completeSale(
+                        shiftId = shift.id,
+                        cashierId = user.id,
+                        cashierName = user.fullName,
+                        cartLines = lines,
+                        payments = listOf(
+                            PaymentDraft(
+                                method = paymentMethod,
+                                amountCents = netTotalUsdCents,
+                                tenderedCents = tenderedUsdCents
+                            )
+                        ),
+                        discountCents = discountUsdCents,
+                        currencyCode = currencyCode,
+                        exchangeRate = exchangeRate
                     )
+
+                    val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
+                    val printNote = if (!_uiState.value.appPreferences.autoPrintReceipt) {
+                        " (auto-print off, queued)"
+                    } else if (target != null) {
+                        val printed = printerService.flushPrintQueue(target)
+                        if (printed > 0) " & printed" else " (print queued, printer offline)"
+                    } else {
+                        " (receipt queued)"
+                    }
+
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Transaction ${sale.receiptNumber} recorded$printNote",
+                            printJobs = reportsDao.getRecentPrintJobs()
+                        )
+                    }
+                    scheduleReportsRefresh(_uiState.value.reportDaysBack)
+                    onSuccess()
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = friendlyErrorMessage(
+                                err,
+                                "Could not complete checkout. Please check the cart and try again."
+                            )
+                        )
+                    }
                 }
-                refreshOfflineReports(_uiState.value.reportDaysBack)
-                onSuccess()
-            }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Checkout failed: ${err.message}") }
+            } finally {
+                checkoutInProgress = false
             }
         }
     }
@@ -2226,10 +2398,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-cashier-1"
                 posRepository.voidSale(saleId, reason.ifBlank { "Voided by operator" }, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Transaction voided & FIFO batches restored.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Void failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not void this transaction.")) }
             }
         }
     }
@@ -2265,12 +2437,12 @@ class PosViewModel @Inject constructor(
                     discountCents = discountCents,
                     userId = userId
                 )
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update {
                     it.copy(statusMessage = "Invoice $invoiceNumber posted -> ${lines.size} FIFO batch(es) created.")
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Invoice error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not post supplier invoice.")) }
             }
         }
     }
@@ -2283,7 +2455,7 @@ class PosViewModel @Inject constructor(
                 val sup = posRepository.addSupplier(name, phone, notes)
                 _uiState.update { it.copy(statusMessage = "Supplier '${sup.name}' saved offline.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Supplier error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not save supplier.")) }
             }
         }
     }
@@ -2295,10 +2467,10 @@ class PosViewModel @Inject constructor(
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-cashier-1"
                 posRepository.recordSpoilage(productId, lossGramsOrMilli, reason.ifBlank { "Trim/Spoilage" }, userId)
-                refreshOfflineReports(_uiState.value.reportDaysBack)
+                scheduleReportsRefresh(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Recorded spoilage/trim deduction against oldest FIFO batch.") }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Spoilage error: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not record spoilage deduction.")) }
             }
         }
     }
@@ -2308,19 +2480,77 @@ class PosViewModel @Inject constructor(
             _uiState.update { it.copy(isBusy = true) }
             runCatching {
                 val rec = backupManager.createBackup(
-                    triggerType = "MANUAL",
+                    triggerType = if (externalTreeUri != null) "USB_EXPORT" else "MANUAL",
                     externalDirectoryUri = externalTreeUri,
                     keepCount = _uiState.value.appPreferences.backupRetentionCount
                 )
+                var cloudNote = ""
+                if (externalTreeUri == null && _uiState.value.appPreferences.autoBackupCloud) {
+                    val zipFile = backupManager.getInternalBackupFile(rec.fileName)
+                    if (zipFile != null) {
+                        val up = syncClient.uploadDatabaseBackup(
+                            zipFile = zipFile,
+                            schemaVersion = rec.schemaVersion,
+                            checksumSha256 = rec.checksumSha256,
+                            triggerType = "MANUAL"
+                        )
+                        if (up.isSuccess) {
+                            appPreferencesStore.markCloudBackupSuccess()
+                            cloudNote = " & uploaded to Portal!"
+                        }
+                    }
+                }
+                val baseLabel = if (externalTreeUri != null) {
+                    "Exported backup to USB/SD: ${rec.fileName} (${rec.sizeBytes / 1024} KB)"
+                } else {
+                    "Backup saved: ${rec.fileName} (${rec.sizeBytes / 1024} KB)$cloudNote"
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         backups = reportsDao.getRecentBackups(),
-                        statusMessage = "Backup saved: ${rec.fileName} (${rec.sizeBytes / 1024} KB)"
+                        statusMessage = baseLabel
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "Backup failed: ${err.message}") }
+                _uiState.update { it.copy(isBusy = false, statusMessage = friendlyErrorMessage(err, "Could not create backup. Please check storage and try again.")) }
+            }
+        }
+    }
+
+    fun uploadBackupToCloud() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            runCatching {
+                val rec = backupManager.createBackup(
+                    triggerType = "MANUAL_CLOUD",
+                    externalDirectoryUri = null,
+                    keepCount = _uiState.value.appPreferences.backupRetentionCount
+                )
+                val zipFile = backupManager.getInternalBackupFile(rec.fileName)
+                    ?: error("Local snapshot ZIP could not be read.")
+                val uploadedName = syncClient.uploadDatabaseBackup(
+                    zipFile = zipFile,
+                    schemaVersion = rec.schemaVersion,
+                    checksumSha256 = rec.checksumSha256,
+                    triggerType = "MANUAL_CLOUD"
+                ).getOrThrow()
+                appPreferencesStore.markCloudBackupSuccess()
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        backups = reportsDao.getRecentBackups(),
+                        statusMessage = "Uploaded DB backup to Online Portal: $uploadedName (${rec.sizeBytes / 1024} KB)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        backups = runCatching { reportsDao.getRecentBackups() }.getOrDefault(it.backups),
+                        statusMessage = friendlyErrorMessage(err, "Could not upload database backup to the Online Portal.")
+                    )
+                }
             }
         }
     }
@@ -2335,7 +2565,7 @@ class PosViewModel @Inject constructor(
                     statusMessage = if (result.isSuccess) {
                         "Restored ${backup.fileName}! Close & reopen app to reload restored data."
                     } else {
-                        "Restore failed: ${result.exceptionOrNull()?.message}"
+                        friendlyErrorMessage(result.exceptionOrNull(), "Could not restore the selected backup.")
                     }
                 )
             }
@@ -2352,7 +2582,7 @@ class PosViewModel @Inject constructor(
                     statusMessage = if (result.isSuccess) {
                         "Exported ${backup.fileName} cleanly."
                     } else {
-                        "Export failed: ${result.exceptionOrNull()?.message}"
+                        friendlyErrorMessage(result.exceptionOrNull(), "Could not export backup file to that folder.")
                     }
                 )
             }
@@ -2370,7 +2600,7 @@ class PosViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Delete backup failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not delete local backup.")) }
             }
         }
     }
@@ -2385,7 +2615,7 @@ class PosViewModel @Inject constructor(
                     statusMessage = if (result.isSuccess) {
                         "Backup restored! Restart the app to reload restored records."
                     } else {
-                        "Restore failed: ${result.exceptionOrNull()?.message}"
+                        friendlyErrorMessage(result.exceptionOrNull(), "Could not restore backup from that ZIP file.")
                     }
                 )
             }
@@ -2405,7 +2635,7 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             val cfg = reportsDao.getDeviceConfig()
             if (cfg != null && cfg.printerWidthMm != settings.paperWidthMm) {
-                reportsDao.saveDeviceConfig(cfg.copy(printerWidthMm = settings.paperWidthMm))
+                reportsDao.updatePrinterWidthMm(settings.paperWidthMm)
             }
             _uiState.update {
                 it.copy(
@@ -2437,7 +2667,7 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             val cfg = reportsDao.getDeviceConfig()
             if (cfg != null && cfg.printerWidthMm != activeDefault.settings.paperWidthMm) {
-                reportsDao.saveDeviceConfig(cfg.copy(printerWidthMm = activeDefault.settings.paperWidthMm))
+                reportsDao.updatePrinterWidthMm(activeDefault.settings.paperWidthMm)
             }
             _uiState.update {
                 it.copy(
@@ -2458,7 +2688,7 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             val cfg = reportsDao.getDeviceConfig()
             if (cfg != null && cfg.printerWidthMm != target.settings.paperWidthMm) {
-                reportsDao.saveDeviceConfig(cfg.copy(printerWidthMm = target.settings.paperWidthMm))
+                reportsDao.updatePrinterWidthMm(target.settings.paperWidthMm)
             }
             _uiState.update {
                 it.copy(
@@ -2496,7 +2726,7 @@ class PosViewModel @Inject constructor(
                 posRepository.queueTestPrintJob()
                 flushPrintQueueInternal()
             }.onFailure { err ->
-                _uiState.update { it.copy(statusMessage = "Test print failed: ${err.message}") }
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Test print failed.")) }
             }
         }
     }
@@ -2512,6 +2742,22 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch { flushPrintQueueInternal() }
     }
 
+    fun clearPrintQueue() {
+        viewModelScope.launch {
+            runCatching {
+                posRepository.clearPrintQueue()
+                _uiState.update {
+                    it.copy(
+                        printJobs = reportsDao.getRecentPrintJobs(),
+                        statusMessage = "Print queue deleted."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Could not delete print queue.")) }
+            }
+        }
+    }
+
     private suspend fun flushPrintQueueInternal() {
         val target = _uiState.value.printerSettings.toPrinterTargetOrNull()
         if (target == null) {
@@ -2523,6 +2769,31 @@ class PosViewModel @Inject constructor(
             }
             return
         }
+        if (target is PrinterTarget.BluetoothMac) {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            if (adapter == null) {
+                _uiState.update {
+                    it.copy(
+                        printJobs = reportsDao.getRecentPrintJobs(),
+                        isBluetoothSupported = false,
+                        isBluetoothEnabled = false,
+                        statusMessage = "Bluetooth is not supported on this device."
+                    )
+                }
+                return
+            }
+            if (!adapter.isEnabled) {
+                _uiState.update {
+                    it.copy(
+                        printJobs = reportsDao.getRecentPrintJobs(),
+                        isBluetoothSupported = true,
+                        isBluetoothEnabled = false,
+                        statusMessage = "Bluetooth is turned OFF. Turn on Bluetooth in Printer Settings to print."
+                    )
+                }
+                return
+            }
+        }
         val printed = printerService.flushPrintQueue(target)
         _uiState.update {
             it.copy(
@@ -2532,15 +2803,154 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    fun refreshBluetoothStatus() {
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        _uiState.update {
+            it.copy(
+                isBluetoothSupported = adapter != null,
+                isBluetoothEnabled = adapter?.isEnabled == true
+            )
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun loadPairedBluetoothDevices() {
-        val btMgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val devices = runCatching {
-            btMgr?.adapter?.bondedDevices?.map {
-                PairedBtDeviceUi(name = it.name ?: "Unnamed Printer", mac = it.address)
-            } ?: emptyList()
-        }.getOrDefault(emptyList())
-        _uiState.update { it.copy(pairedBtDevices = devices) }
+        viewModelScope.launch {
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+            val devices = withContext(Dispatchers.IO) {
+                runCatching {
+                    adapter?.bondedDevices?.map {
+                        PairedBtDeviceUi(name = it.name ?: "Unnamed Printer", mac = it.address, isPaired = true)
+                    } ?: emptyList()
+                }.getOrDefault(emptyList())
+            }
+            _uiState.update {
+                it.copy(
+                    pairedBtDevices = devices,
+                    isBluetoothSupported = adapter != null,
+                    isBluetoothEnabled = adapter?.isEnabled == true
+                )
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startBluetoothScan() {
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        if (adapter == null) {
+            _uiState.update {
+                it.copy(
+                    isBluetoothSupported = false,
+                    isBluetoothEnabled = false,
+                    isScanningBluetooth = false,
+                    statusMessage = "Bluetooth is not available on this device."
+                )
+            }
+            return
+        }
+        if (!adapter.isEnabled) {
+            _uiState.update {
+                it.copy(
+                    isBluetoothSupported = true,
+                    isBluetoothEnabled = false,
+                    isScanningBluetooth = false,
+                    statusMessage = "Bluetooth is OFF. Turn on Bluetooth and try scanning again."
+                )
+            }
+            return
+        }
+
+        loadPairedBluetoothDevices()
+        stopBluetoothDiscovery()
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    BluetoothDevice.ACTION_FOUND -> {
+                        val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        val mac = dev?.address ?: return
+                        val devName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Bluetooth Device"
+                        val bonded = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                        _uiState.update { cur ->
+                            val existing = cur.pairedBtDevices
+                            if (existing.any { it.mac.equals(mac, ignoreCase = true) }) {
+                                cur
+                            } else {
+                                cur.copy(
+                                    pairedBtDevices = existing + PairedBtDeviceUi(
+                                        name = devName,
+                                        mac = mac,
+                                        isPaired = bonded
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                        _uiState.update { it.copy(isScanningBluetooth = false) }
+                        stopBluetoothDiscovery()
+                    }
+                }
+            }
+        }
+
+        btDiscoveryReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+
+        val started = runCatching {
+            if (adapter.isDiscovering) adapter.cancelDiscovery()
+            adapter.startDiscovery()
+        }.getOrDefault(false)
+
+        _uiState.update {
+            it.copy(
+                isBluetoothSupported = true,
+                isBluetoothEnabled = true,
+                isScanningBluetooth = started,
+                statusMessage = if (started) {
+                    "Scanning for nearby Bluetooth printers..."
+                } else {
+                    "Could not start nearby Bluetooth scan. Loaded paired printers."
+                }
+            )
+        }
+        if (!started) {
+            stopBluetoothDiscovery()
+            return
+        }
+        btScanJob = viewModelScope.launch {
+            delay(12_000L)
+            stopBluetoothDiscovery()
+            _uiState.update { it.copy(isScanningBluetooth = false) }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun stopBluetoothDiscovery() {
+        btScanJob?.cancel()
+        btScanJob = null
+        btDiscoveryReceiver?.let { rcv ->
+            runCatching { context.unregisterReceiver(rcv) }
+        }
+        btDiscoveryReceiver = null
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        runCatching {
+            if (adapter?.isDiscovering == true) adapter.cancelDiscovery()
+        }
+    }
+
+    override fun onCleared() {
+        stopBluetoothDiscovery()
+        super.onCleared()
     }
 
     fun pairWithPortal(portalUrl: String, pairingCode: String) {
@@ -2556,7 +2966,7 @@ class PosViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusMessage = "Pairing failed: ${err.message}") }
+                _uiState.update { it.copy(isBusy = false, statusMessage = friendlyErrorMessage(err, "Could not pair with Online Portal. Check your Portal URL and pairing code.")) }
             }
         }
     }
@@ -2606,7 +3016,7 @@ class PosViewModel @Inject constructor(
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(isBusy = false, statusMessage = "Portal sync failed (offline?): ${err.message}")
+                    it.copy(isBusy = false, statusMessage = friendlyErrorMessage(err, "Portal sync is offline right now. Local data stays safe."))
                 }
             }
         }
@@ -2727,7 +3137,7 @@ class PosViewModel @Inject constructor(
     private suspend fun ensureDefaultPortalUrl() {
         val cfg = reportsDao.getDeviceConfig() ?: return
         if (cfg.deviceToken.isBlank() && (cfg.apiBaseUrl.isBlank() || cfg.apiBaseUrl.contains("localhost:8072"))) {
-            reportsDao.saveDeviceConfig(cfg.copy(apiBaseUrl = "https://primecuts.freshstock.co.zw"))
+            reportsDao.updateApiBaseUrl("https://primecuts.freshstock.co.zw")
         }
     }
 
@@ -2797,9 +3207,11 @@ class PosViewModel @Inject constructor(
         val cfg = reportsDao.getDeviceConfig()
         val now = System.currentTimeMillis()
         val existing = catalogDao.getUserById(RECOVERY_USER_ID)
-        val hasValidHash = existing != null &&
-            PortalPasswordHasher.isDjangoHash(existing.pinHash) &&
-            PortalPasswordHasher.verify(RECOVERY_PASSWORD, existing.pinHash)
+        val hasValidHash = withContext(Dispatchers.Default) {
+            existing != null &&
+                PortalPasswordHasher.isDjangoHash(existing.pinHash) &&
+                PortalPasswordHasher.verify(RECOVERY_PASSWORD, existing.pinHash)
+        }
         if (!hasValidHash || !existing!!.isActive || !existing.username.equals(RECOVERY_EMAIL, ignoreCase = true)) {
             val hashedRecovery = withContext(Dispatchers.Default) { PortalPasswordHasher.hash(RECOVERY_PASSWORD) }
             val desired = UserEntity(

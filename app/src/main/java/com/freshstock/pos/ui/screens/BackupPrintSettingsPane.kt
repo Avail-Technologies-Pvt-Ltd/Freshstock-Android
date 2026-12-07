@@ -36,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,12 +72,17 @@ fun PrintersConfigSection(
     printerSettings: PrinterSettings,
     printJobs: List<PrintJobEntity>,
     pairedBtDevices: List<PairedBtDeviceUi>,
+    isBluetoothSupported: Boolean = true,
+    isBluetoothEnabled: Boolean = true,
+    isScanningBluetooth: Boolean = false,
     onSavePrinterProfile: (profile: PrinterProfile, makeDefault: Boolean) -> Unit,
     onSetDefaultPrinter: (profileId: String) -> Unit,
     onDeletePrinterProfile: (profileId: String) -> Unit,
+    onCheckBtState: () -> Unit = {},
     onRefreshBtDevices: () -> Unit,
     onTestPrint: () -> Unit,
-    onFlushPrintQueue: () -> Unit
+    onFlushPrintQueue: () -> Unit,
+    onClearPrintQueue: () -> Unit = {}
 ) {
     val activeDefault = remember(printerProfiles, printerSettings) {
         printerProfiles.firstOrNull { it.isDefault } ?: PrinterProfile(
@@ -88,6 +94,7 @@ fun PrintersConfigSection(
     }
     var editingProfile by remember { mutableStateOf<PrinterProfile?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showDeleteQueueConfirm by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
 
     Card(
@@ -160,7 +167,14 @@ fun PrintersConfigSection(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onTestPrint) { Text("Test Print", maxLines = 1, softWrap = false) }
-                        OutlinedButton(onClick = onFlushPrintQueue) { Text("Flush Queue", maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            enabled = printJobs.isNotEmpty(),
+                            onClick = onFlushPrintQueue
+                        ) { Text("Flush (Print All)", maxLines = 1, softWrap = false) }
+                        OutlinedButton(
+                            enabled = printJobs.isNotEmpty(),
+                            onClick = { showDeleteQueueConfirm = true }
+                        ) { Text("Delete Queue", color = if (printJobs.isNotEmpty()) FreshStockColors.ErrorRed else FreshStockColors.TextSecondary, maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -218,7 +232,21 @@ fun PrintersConfigSection(
             }
 
             HorizontalDivider(color = FreshStockColors.BorderLight)
-            Text("Print Queue (${printJobs.size})", fontWeight = FontWeight.SemiBold, color = FreshStockColors.NavyDark)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Print Queue (${printJobs.size})", fontWeight = FontWeight.SemiBold, color = FreshStockColors.NavyDark)
+                if (printJobs.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onFlushPrintQueue) { Text("Print All") }
+                        TextButton(onClick = { showDeleteQueueConfirm = true }) {
+                            Text("Delete Queue", color = FreshStockColors.ErrorRed)
+                        }
+                    }
+                }
+            }
             if (printJobs.isEmpty()) {
                 Text("No queued or recent print jobs.", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
             } else {
@@ -239,6 +267,10 @@ fun PrintersConfigSection(
         PrinterProfileDialog(
             existing = null,
             pairedBtDevices = pairedBtDevices,
+            isBluetoothSupported = isBluetoothSupported,
+            isBluetoothEnabled = isBluetoothEnabled,
+            isScanningBluetooth = isScanningBluetooth,
+            onCheckBtState = onCheckBtState,
             onRefreshBtDevices = onRefreshBtDevices,
             onDismiss = { showCreateDialog = false },
             onSave = { prof, makeDefault ->
@@ -252,6 +284,10 @@ fun PrintersConfigSection(
         PrinterProfileDialog(
             existing = target,
             pairedBtDevices = pairedBtDevices,
+            isBluetoothSupported = isBluetoothSupported,
+            isBluetoothEnabled = isBluetoothEnabled,
+            isScanningBluetooth = isScanningBluetooth,
+            onCheckBtState = onCheckBtState,
             onRefreshBtDevices = onRefreshBtDevices,
             onDismiss = { editingProfile = null },
             onSave = { prof, makeDefault ->
@@ -260,12 +296,29 @@ fun PrintersConfigSection(
             }
         )
     }
+
+    FreshSweetConfirmDialog(
+        visible = showDeleteQueueConfirm,
+        type = SweetAlertType.WARNING,
+        title = "Delete Print Queue?",
+        message = "This will permanently remove all ${printJobs.size} queued and recent print job(s) without printing them.",
+        confirmText = "Delete Queue",
+        onConfirm = {
+            showDeleteQueueConfirm = false
+            onClearPrintQueue()
+        },
+        onDismiss = { showDeleteQueueConfirm = false }
+    )
 }
 
 @Composable
 private fun PrinterProfileDialog(
     existing: PrinterProfile?,
     pairedBtDevices: List<PairedBtDeviceUi>,
+    isBluetoothSupported: Boolean,
+    isBluetoothEnabled: Boolean,
+    isScanningBluetooth: Boolean,
+    onCheckBtState: () -> Unit,
     onRefreshBtDevices: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (PrinterProfile, Boolean) -> Unit
@@ -274,6 +327,12 @@ private fun PrinterProfileDialog(
     var draft by remember { mutableStateOf(existing?.settings ?: PrinterSettings()) }
     var makeDefault by remember { mutableStateOf(existing?.isDefault ?: true) }
     val scroll = rememberScrollState()
+
+    LaunchedEffect(Unit) {
+        if (draft.transportType == PrinterTransportType.BLUETOOTH) {
+            onCheckBtState()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -308,18 +367,81 @@ private fun PrinterProfileDialog(
                     PrinterTransportType.entries.forEach { t ->
                         FilterChip(
                             selected = draft.transportType == t,
-                            onClick = { draft = draft.copy(transportType = t) },
+                            onClick = {
+                                draft = draft.copy(transportType = t)
+                                if (t == PrinterTransportType.BLUETOOTH) {
+                                    onCheckBtState()
+                                }
+                            },
                             label = { Text(t.name, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
                 when (draft.transportType) {
                     PrinterTransportType.BLUETOOTH -> {
+                        if (!isBluetoothSupported) {
+                            Surface(
+                                color = FreshStockColors.ErrorSoft,
+                                shape = ContinuousRoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Bluetooth is not supported on this device.",
+                                    color = FreshStockColors.ErrorRed,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        } else if (!isBluetoothEnabled) {
+                            Surface(
+                                color = FreshStockColors.WarningSoft,
+                                shape = ContinuousRoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, FreshStockColors.WarningAmber.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Bluetooth is currently OFF. Tap \"Turn On Bluetooth & Scan\" below to enable Bluetooth and search for your thermal printer.",
+                                    color = FreshStockColors.WarningAmber,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedButton(onClick = onRefreshBtDevices) { Text("Scan Paired BT") }
+                            Button(
+                                enabled = isBluetoothSupported && !isScanningBluetooth,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (!isBluetoothEnabled) FreshStockColors.WarningAmber else FreshStockColors.NavyDark
+                                ),
+                                onClick = onRefreshBtDevices
+                            ) {
+                                Text(
+                                    when {
+                                        !isBluetoothEnabled -> "Turn On Bluetooth & Scan"
+                                        isScanningBluetooth -> "Scanning..."
+                                        else -> "Scan Bluetooth Printers"
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                             Text(
                                 if (draft.bluetoothMac.isNotBlank()) "${draft.bluetoothName} (${draft.bluetoothMac})" else "No device selected",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pairedBtDevices.isEmpty() && isBluetoothEnabled) {
+                            Text(
+                                if (isScanningBluetooth) {
+                                    "Searching for nearby & paired Bluetooth printers..."
+                                } else {
+                                    "No Bluetooth printers listed yet. Make sure your printer is powered on and tap \"Scan Bluetooth Printers\"."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FreshStockColors.TextSecondary
                             )
                         }
                         pairedBtDevices.forEach { dev ->
@@ -327,7 +449,7 @@ private fun PrinterProfileDialog(
                                 onClick = { draft = draft.copy(bluetoothMac = dev.mac, bluetoothName = dev.name) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("${dev.name} (${dev.mac})")
+                                Text("${dev.name} (${dev.mac}) [${if (dev.isPaired) "PAIRED" else "NEARBY"}]")
                             }
                         }
                     }
@@ -650,6 +772,7 @@ fun LocalBackupPane(
     appPreferences: AppPreferences,
     onSavePreferences: (AppPreferences) -> Unit,
     onCreateLocalBackup: () -> Unit,
+    onUploadCloudBackupNow: () -> Unit = {},
     onExportBackupToExternal: () -> Unit,
     onRestoreBackupFromFile: () -> Unit,
     onRestoreSavedBackup: (LocalBackupEntity) -> Unit,
@@ -688,7 +811,7 @@ fun LocalBackupPane(
                         color = FreshStockColors.NavyDark
                     )
                     Text(
-                        "Create WAL-safe SQLite snapshots (VACUUM INTO + SHA-256 ZIP), schedule daily automatic backups, export to USB/SD, or restore any saved snapshot.",
+                        "Create WAL-safe SQLite snapshots (SHA-256 ZIP), auto-upload DB backups to the Online Portal, export to USB/SD, or restore any saved snapshot.",
                         style = MaterialTheme.typography.bodySmall,
                         color = FreshStockColors.TextSecondary
                     )
@@ -698,6 +821,10 @@ fun LocalBackupPane(
                         onClick = onCreateLocalBackup,
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary)
                     ) { Text("Backup Now", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = onUploadCloudBackupNow,
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark)
+                    ) { Text("Cloud Backup", maxLines = 1, softWrap = false) }
                     OutlinedButton(onClick = onExportBackupToExternal) { Text("Export USB/SD", maxLines = 1, softWrap = false) }
                     OutlinedButton(onClick = onRestoreBackupFromFile) { Text("Restore ZIP File", maxLines = 1, softWrap = false) }
                 }
@@ -723,8 +850,15 @@ fun LocalBackupPane(
                                 onCheckedChange = { onSavePreferences(appPreferences.copy(autoBackupDaily = it)) }
                             )
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Auto-Upload DB Backup to Portal (Every 6h & Daily)", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                            Switch(
+                                checked = appPreferences.autoBackupCloud,
+                                onCheckedChange = { onSavePreferences(appPreferences.copy(autoBackupCloud = it)) }
+                            )
+                        }
                         Text(
-                            "Retention limit: keep the latest ${appPreferences.backupRetentionCount} local snapshots in app storage.",
+                            "Keep latest ${appPreferences.backupRetentionCount} local snapshots; Portal keeps Daily (7d), Weekly (5w) & Monthly (3 months).",
                             style = MaterialTheme.typography.bodySmall,
                             color = FreshStockColors.TextSecondary
                         )

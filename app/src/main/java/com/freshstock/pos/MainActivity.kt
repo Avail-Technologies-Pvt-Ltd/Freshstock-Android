@@ -1,8 +1,14 @@
 package com.freshstock.pos
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -89,10 +95,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val enableBtLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) {
+                    vm.refreshBluetoothStatus()
+                    val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+                    if (btAdapter?.isEnabled == true) {
+                        vm.startBluetoothScan()
+                    }
+                }
+
+                fun ensureBluetoothEnabledAndScan() {
+                    val btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+                    vm.refreshBluetoothStatus()
+                    if (btAdapter == null) {
+                        return
+                    }
+                    if (!btAdapter.isEnabled) {
+                        enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    } else {
+                        vm.startBluetoothScan()
+                    }
+                }
+
                 val btPermLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) {
-                    vm.loadPairedBluetoothDevices()
+                    ensureBluetoothEnabledAndScan()
                 }
 
                 val pickLogoLauncher = rememberLauncherForActivityResult(
@@ -183,6 +212,8 @@ class MainActivity : ComponentActivity() {
                             onDismissAlert = vm::dismissAlert,
                             onRestoreDismissedAlerts = vm::restoreDismissedAlerts,
                             onSelectDayEndDate = vm::selectDayEndDate,
+                            onSelectReportPeriod = vm::selectReportPeriod,
+                            onPrintPeriodicReport = vm::printPeriodicReportToPos,
                             onPrintDayEnd = vm::printDayEndReport,
                             onShareDayEndPng = vm::shareDayEndPng,
                             onShareDayEndPdf = vm::shareDayEndPdf,
@@ -208,6 +239,7 @@ class MainActivity : ComponentActivity() {
                             onReprintSale = vm::reprintSale,
                             onVoidSale = vm::voidSale,
                             onCreateLocalBackup = { vm.createBackup(null) },
+                            onUploadCloudBackupNow = vm::uploadBackupToCloud,
                             onExportBackupExternal = { exportBackupLauncher.launch(null) },
                             onRestoreBackupFile = { restoreBackupLauncher.launch(arrayOf("application/zip", "*/*")) },
                             onRestoreSavedBackup = vm::restoreSavedBackup,
@@ -219,20 +251,28 @@ class MainActivity : ComponentActivity() {
                             onSavePrinterProfile = vm::savePrinterProfile,
                             onSetDefaultPrinter = vm::setDefaultPrinterProfile,
                             onDeletePrinterProfile = vm::deletePrinterProfile,
+                            onCheckBtState = { vm.refreshBluetoothStatus() },
                             onRefreshBtDevices = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    btPermLauncher.launch(
-                                        arrayOf(
-                                            Manifest.permission.BLUETOOTH_CONNECT,
-                                            Manifest.permission.BLUETOOTH_SCAN
-                                        )
+                                val requiredPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    arrayOf(
+                                        Manifest.permission.BLUETOOTH_CONNECT,
+                                        Manifest.permission.BLUETOOTH_SCAN
                                     )
                                 } else {
-                                    vm.loadPairedBluetoothDevices()
+                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                                }
+                                val allGranted = requiredPerms.all { perm ->
+                                    ContextCompat.checkSelfPermission(this@MainActivity, perm) == PackageManager.PERMISSION_GRANTED
+                                }
+                                if (allGranted) {
+                                    ensureBluetoothEnabledAndScan()
+                                } else {
+                                    btPermLauncher.launch(requiredPerms)
                                 }
                             },
                             onTestPrint = vm::testPrint,
                             onFlushPrintQueue = vm::flushPrintQueue,
+                            onClearPrintQueue = vm::clearPrintQueue,
                             onPairPortal = vm::pairWithPortal,
                             onSyncNow = vm::syncNow,
                             onPingSubscription = vm::pingSubscriptionStatus,

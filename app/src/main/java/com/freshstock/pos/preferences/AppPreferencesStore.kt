@@ -28,6 +28,7 @@ data class AppPreferences(
     val autoPrintReceipt: Boolean = true,
     val showMultiCurrencyOnPos: Boolean = true,
     val autoBackupDaily: Boolean = true,
+    val autoBackupCloud: Boolean = true,
     val backupRetentionCount: Int = 14,
     val expiryWarningDays: Int = 7,
     val syncIntervalMinutes: Int = 5,
@@ -68,6 +69,7 @@ class AppPreferencesStore @Inject constructor(
             autoPrintReceipt = prefs.getBoolean("auto_print_receipt", true),
             showMultiCurrencyOnPos = prefs.getBoolean("show_multi_currency_pos", true),
             autoBackupDaily = prefs.getBoolean("auto_backup_daily", true),
+            autoBackupCloud = prefs.getBoolean("auto_backup_cloud", true),
             backupRetentionCount = prefs.getInt("backup_retention_count", 14).coerceIn(3, 60),
             expiryWarningDays = prefs.getInt("expiry_warning_days", 7).coerceIn(1, 90),
             syncIntervalMinutes = prefs.getInt("sync_interval_minutes", 5).coerceIn(1, 1440),
@@ -82,6 +84,7 @@ class AppPreferencesStore @Inject constructor(
             .putBoolean("auto_print_receipt", updated.autoPrintReceipt)
             .putBoolean("show_multi_currency_pos", updated.showMultiCurrencyOnPos)
             .putBoolean("auto_backup_daily", updated.autoBackupDaily)
+            .putBoolean("auto_backup_cloud", updated.autoBackupCloud)
             .putInt("backup_retention_count", updated.backupRetentionCount.coerceIn(3, 60))
             .putInt("expiry_warning_days", updated.expiryWarningDays.coerceIn(1, 90))
             .putInt("sync_interval_minutes", updated.syncIntervalMinutes.coerceIn(1, 1440))
@@ -113,6 +116,12 @@ class AppPreferencesStore @Inject constructor(
     }
 
     fun getLastActivityMs(): Long = prefs.getLong("session_last_activity_ms", 0L)
+
+    fun getLastCloudBackupAtMs(): Long = prefs.getLong("last_cloud_backup_at_ms", 0L)
+
+    fun markCloudBackupSuccess(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong("last_cloud_backup_at_ms", nowMs).apply()
+    }
 
     fun clearActiveSession() {
         lastTouchWriteMs = 0L

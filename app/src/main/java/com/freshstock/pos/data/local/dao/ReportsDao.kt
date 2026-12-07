@@ -162,8 +162,81 @@ interface ReportsDao {
     @Query("UPDATE device_config SET next_receipt_seq = next_receipt_seq + 1 WHERE id = 1")
     suspend fun incrementReceiptSeq()
 
+    @Query("UPDATE device_config SET next_receipt_seq = :nextSeq WHERE id = 1")
+    suspend fun setNextReceiptSeq(nextSeq: Long)
+
     @Query("UPDATE device_config SET next_batch_seq = next_batch_seq + 1 WHERE id = 1")
     suspend fun incrementBatchSeq()
+
+    @Query("UPDATE device_config SET next_batch_seq = :nextSeq WHERE id = 1")
+    suspend fun setNextBatchSeq(nextSeq: Long)
+
+    @Query("UPDATE device_config SET last_summary_sync_at = :syncedAt WHERE id = 1")
+    suspend fun updateLastSummarySyncAt(syncedAt: Long)
+
+    @Query("UPDATE device_config SET printer_width_mm = :widthMm WHERE id = 1")
+    suspend fun updatePrinterWidthMm(widthMm: Int)
+
+    @Query("UPDATE device_config SET api_base_url = :apiBaseUrl WHERE id = 1")
+    suspend fun updateApiBaseUrl(apiBaseUrl: String)
+
+    @Query("UPDATE device_config SET logo_path = :logoPath WHERE id = 1")
+    suspend fun updateCompanyLogoPath(logoPath: String)
+
+    @Query(
+        """
+        UPDATE device_config
+        SET company_name = :companyName,
+            branch_name = :branchName,
+            branch_code = :branchCode,
+            branch_address = :branchAddress,
+            phone = :phone,
+            tax_number = :taxNumber,
+            receipt_footer = :receiptFooter
+        WHERE id = 1
+        """
+    )
+    suspend fun updateCompanyProfileFields(
+        companyName: String,
+        branchName: String,
+        branchCode: String,
+        branchAddress: String,
+        phone: String,
+        taxNumber: String,
+        receiptFooter: String
+    )
+
+    @Query(
+        """
+        UPDATE device_config
+        SET subscription_ends_at = :subscriptionEndsAt,
+            grace_period_days = :gracePeriodDays,
+            last_portal_ping_at = :lastPortalPingAt
+        WHERE id = 1
+        """
+    )
+    suspend fun updateSubscriptionWindow(
+        subscriptionEndsAt: Long,
+        gracePeriodDays: Int,
+        lastPortalPingAt: Long
+    )
+
+    @Query(
+        """
+        UPDATE device_config
+        SET last_catalog_sync_at = :lastCatalogSyncAt,
+            subscription_ends_at = :subscriptionEndsAt,
+            grace_period_days = :gracePeriodDays,
+            last_portal_ping_at = :lastPortalPingAt
+        WHERE id = 1
+        """
+    )
+    suspend fun updateCatalogAndSubscriptionSync(
+        lastCatalogSyncAt: Long,
+        subscriptionEndsAt: Long,
+        gracePeriodDays: Int,
+        lastPortalPingAt: Long
+    )
 
     /**
      * Computes exact current stock quantity and FIFO batch cost valuation per active product.
@@ -499,6 +572,9 @@ interface ReportsDao {
 
     @Query("UPDATE print_jobs SET status = :status, attempts = attempts + 1, last_error = :error WHERE id = :jobId")
     suspend fun updatePrintJobStatus(jobId: String, status: String, error: String?)
+
+    @Query("DELETE FROM print_jobs")
+    suspend fun clearPrintQueue()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertBackupRecord(backup: LocalBackupEntity)

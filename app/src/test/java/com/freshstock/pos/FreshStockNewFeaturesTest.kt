@@ -6,16 +6,22 @@ import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.data.local.entity.UserEntity
 import com.freshstock.pos.domain.fifo.UomConverter
+import com.freshstock.pos.domain.repository.computeReportPeriodWindow
 import com.freshstock.pos.domain.security.PortalPasswordHasher
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
+import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.preferences.evaluatePersistedSession
 import com.freshstock.pos.printing.DayEndCashflowDetailRow
 import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.EscPosFormatter
+import com.freshstock.pos.printing.ReportPeriodMode
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.UserRole
 import com.freshstock.pos.ui.canManageAccountPortalSync
+import com.freshstock.pos.ui.friendlyErrorMessage
 import com.freshstock.pos.ui.isOtpCredentialValid
+import com.freshstock.pos.ui.shouldShowSubscriptionNavPill
 import com.freshstock.pos.ui.components.AlertKind
 import com.freshstock.pos.ui.components.buildFreshAlerts
 import com.freshstock.pos.ui.components.formatAlertsForWhatsApp
@@ -358,5 +364,116 @@ class FreshStockNewFeaturesTest {
                 nowMs = t0 + 1000L
             )
         )
+    }
+
+    @Test
+    fun navSubscriptionPillHiddenWhenFourOrMoreDaysRemaining() {
+        val now = 1_765_000_000_000L
+        assertFalse(
+            shouldShowSubscriptionNavPill(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.ACTIVE,
+                    isReadOnly = false,
+                    expiresAtMs = now + TimeUnit.DAYS.toMillis(10),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(40),
+                    gracePeriodDays = 30,
+                    daysRemaining = 4,
+                    graceDaysRemaining = 30
+                )
+            )
+        )
+        assertTrue(
+            shouldShowSubscriptionNavPill(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.ACTIVE,
+                    isReadOnly = false,
+                    expiresAtMs = now + TimeUnit.DAYS.toMillis(3),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(33),
+                    gracePeriodDays = 30,
+                    daysRemaining = 3,
+                    graceDaysRemaining = 30
+                )
+            )
+        )
+        assertTrue(
+            shouldShowSubscriptionNavPill(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.GRACE,
+                    isReadOnly = false,
+                    expiresAtMs = now - TimeUnit.DAYS.toMillis(2),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(28),
+                    gracePeriodDays = 30,
+                    daysRemaining = 0,
+                    graceDaysRemaining = 28
+                )
+            )
+        )
+    }
+
+    @Test
+    fun friendlyErrorMessageHidesRawSqliteAndNetworkStackDetails() {
+        val uniqueErr = RuntimeException("UNIQUE constraint failed: sales.receipt_number (code 2067 SQLITE_CONSTRAINT_UNIQUE[2067])")
+        val uniqueMsg = friendlyErrorMessage(uniqueErr, "Checkout failed.")
+        assertTrue(uniqueMsg.contains("receipt number", ignoreCase = true))
+        assertFalse(uniqueMsg.contains("2067"))
+        assertFalse(uniqueMsg.contains("SQLITE_"))
+
+        val dnsErr = java.net.UnknownHostException("primecuts.freshstock.co.zw")
+        val netMsg = friendlyErrorMessage(dnsErr, "Sync failed.")
+        assertTrue(netMsg.contains("internet", ignoreCase = true))
+        assertFalse(netMsg.contains("UnknownHost"))
+
+        val domainErr = IllegalStateException("Insufficient stock for Beef T-Bone: requested 5.000 kg, available 2.000 kg.")
+        assertEquals(domainErr.message, friendlyErrorMessage(domainErr, "Checkout failed."))
+    }
+
+    @Test
+    fun reportPeriodWindowsHandleDayMonthAndAnnualBoundaries() {
+        val (dStart, dEnd, dLabel) = computeReportPeriodWindow(ReportPeriodMode.DAY_END, 2024, 2, 29)
+        assertEquals("2024-02-29", dLabel)
+        assertEquals(86_399_999L, dEnd - dStart)
+
+        val (mStart, mEnd, mLabel) = computeReportPeriodWindow(ReportPeriodMode.MONTH_END, 2026, 2, 15)
+        assertEquals("2026-02", mLabel)
+        assertTrue(mEnd > mStart)
+        assertEquals(28L * 86_400_000L - 1L, mEnd - mStart)
+
+        val (yStart, yEnd, yLabel) = computeReportPeriodWindow(ReportPeriodMode.ANNUAL, 2026, 12, 7)
+        assertEquals("2026", yLabel)
+        assertEquals(365L * 86_400_000L - 1L, yEnd - yStart)
+
+        val monthEscPos = String(
+            EscPosFormatter(80).formatDayEndReport(
+                DayEndReportData(
+                    companyName = "Prime Cuts",
+                    branchName = "Central Branch",
+                    reportDateLabel = "2026-12",
+                    generatedAtMillis = System.currentTimeMillis(),
+                    generatedBy = "Tendai",
+                    currencyCode = "USD",
+                    salesCount = 50,
+                    salesTotalCents = 500000L,
+                    customerReturnsCount = 0,
+                    customerReturnsCents = 0L,
+                    netSalesCents = 500000L,
+                    invoicesCount = 4,
+                    invoicesReceivedCents = 200000L,
+                    invoicePaymentsCents = 150000L,
+                    operatingExpensesCount = 3,
+                    operatingExpensesCents = 40000L,
+                    expensePaymentsCents = 40000L,
+                    returnsOutCents = 0L,
+                    cashflowInflowCents = 500000L,
+                    cashflowOutflowCents = 190000L,
+                    netCashflowCents = 310000L,
+                    cashflowDetails = emptyList(),
+                    reportTitle = ReportPeriodMode.MONTH_END.reportTitle,
+                    reportFooter = ReportPeriodMode.MONTH_END.reportFooter
+                )
+            ),
+            Charsets.US_ASCII
+        )
+        assertTrue(monthEscPos.contains("MONTH-END SUMMARY REPORT"))
+        assertTrue(monthEscPos.contains("Period: 2026-12"))
     }
 }

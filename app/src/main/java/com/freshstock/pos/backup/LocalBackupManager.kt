@@ -1,7 +1,9 @@
 package com.freshstock.pos.backup
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
+import android.os.Build
 import com.freshstock.pos.data.local.FreshStockDatabase
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
@@ -44,9 +46,63 @@ class LocalBackupManager @Inject constructor(
         val localZipFile = File(internalBackupDir, zipFileName)
 
         if (rawSnapshot.exists()) rawSnapshot.delete()
+        val rawWal = File(rawSnapshot.absolutePath + "-wal")
+        val rawShm = File(rawSnapshot.absolutePath + "-shm")
+        if (rawWal.exists()) rawWal.delete()
+        if (rawShm.exists()) rawShm.delete()
 
         val writableDb = db.openHelper.writableDatabase
-        writableDb.execSQL("VACUUM INTO '${rawSnapshot.absolutePath.replace("'", "''")}'")
+        val vacuumOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                writableDb.query("PRAGMA wal_checkpoint(PASSIVE)").use { it.moveToFirst() }
+                writableDb.execSQL("VACUUM INTO '${rawSnapshot.absolutePath.replace("'", "''")}'")
+                isValidSqliteSnapshot(rawSnapshot)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (!vacuumOk) {
+            if (rawSnapshot.exists()) rawSnapshot.delete()
+            if (rawWal.exists()) rawWal.delete()
+            if (rawShm.exists()) rawShm.delete()
+
+            // Checkpoint live WAL using query() (PRAGMA returns a row, so execSQL throws SQLiteException on Android)
+            runCatching {
+                writableDb.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+            }
+
+            val liveDb = context.getDatabasePath(FreshStockDatabase.DB_NAME)
+            require(liveDb.exists() && liveDb.length() > 0L) {
+                "Database file not found for backup"
+            }
+            liveDb.copyTo(rawSnapshot, overwrite = true)
+
+            val liveWal = File(liveDb.absolutePath + "-wal")
+            val liveShm = File(liveDb.absolutePath + "-shm")
+            if (liveWal.exists() && liveWal.length() > 0L) {
+                liveWal.copyTo(rawWal, overwrite = true)
+                if (liveShm.exists()) liveShm.copyTo(rawShm, overwrite = true)
+            }
+
+            // Merge any remaining copied WAL frames into the standalone snapshot copy and switch to DELETE journal mode
+            runCatching {
+                SQLiteDatabase.openDatabase(
+                    rawSnapshot.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READWRITE
+                ).use { copyDb ->
+                    copyDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+                    copyDb.rawQuery("PRAGMA journal_mode=DELETE", null).use { it.moveToFirst() }
+                }
+            }
+            if (rawWal.exists()) rawWal.delete()
+            if (rawShm.exists()) rawShm.delete()
+
+            require(isValidSqliteSnapshot(rawSnapshot)) {
+                "Database snapshot verification failed"
+            }
+        }
 
         ZipOutputStream(FileOutputStream(localZipFile)).use { zos ->
             zos.putNextEntry(ZipEntry("freshstock_pos.db"))
@@ -54,19 +110,22 @@ class LocalBackupManager @Inject constructor(
             zos.closeEntry()
         }
         rawSnapshot.delete()
+        if (rawWal.exists()) rawWal.delete()
+        if (rawShm.exists()) rawShm.delete()
 
         val sha256 = computeSha256(localZipFile)
         var finalUri = Uri.fromFile(localZipFile).toString()
 
         if (externalDirectoryUri != null) {
             val docTree = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, externalDirectoryUri)
-            val created = docTree?.createFile("application/zip", zipFileName)
-            if (created != null) {
-                context.contentResolver.openOutputStream(created.uri)?.use { out ->
-                    FileInputStream(localZipFile).use { input -> input.copyTo(out) }
-                }
-                finalUri = created.uri.toString()
-            }
+                ?: error("Selected USB/SD folder is no longer accessible.")
+            val created = docTree.createFile("application/zip", zipFileName)
+                ?: docTree.createFile("application/octet-stream", zipFileName)
+                ?: error("Unable to create backup file in selected USB/SD folder.")
+            context.contentResolver.openOutputStream(created.uri)?.use { out ->
+                FileInputStream(localZipFile).use { input -> input.copyTo(out) }
+            } ?: error("Unable to open output stream for selected USB/SD destination.")
+            finalUri = created.uri.toString()
         }
 
         val record = LocalBackupEntity(
@@ -149,6 +208,15 @@ class LocalBackupManager @Inject constructor(
             tempDb.delete()
             Unit
         }
+    }
+
+    private fun isValidSqliteSnapshot(file: File): Boolean {
+        if (!file.exists() || file.length() < 16L) return false
+        return runCatching {
+            val header = ByteArray(16)
+            FileInputStream(file).use { it.read(header) }
+            String(header, 0, 15, Charsets.US_ASCII) == "SQLite format 3"
+        }.getOrDefault(false)
     }
 
     private fun rotateOldInternalBackups(dir: File, keepCount: Int) {

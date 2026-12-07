@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Image
@@ -36,6 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.dao.CashierPerformanceRow
@@ -66,11 +69,14 @@ import com.freshstock.pos.data.local.dao.ShrinkageLossSummaryRow
 import com.freshstock.pos.domain.fifo.MeatProfitCalculator
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.printing.DayEndReportData
+import com.freshstock.pos.printing.ReportPeriodMode
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.SalesTrendBucketUi
+import com.freshstock.pos.ui.components.FreshDatePickerField
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -81,7 +87,7 @@ private enum class ReportSubTab(val title: String) {
     OVERVIEW("Overview & Graphs"),
     TOP_PERFORMERS("Top Performers"),
     STOCK_VALUATION("Stock Valuation Graph"),
-    DAY_END("Day-End Printout")
+    DAY_END("Printouts (Day/Month/Year)")
 }
 
 private enum class PerformerMetric(val label: String, val requiresProfitAccess: Boolean) {
@@ -122,7 +128,13 @@ fun OfflineReportsPane(
     onSyncNow: () -> Unit,
     dayEndReport: DayEndReportData? = null,
     dayEndDateMillis: Long = System.currentTimeMillis(),
+    reportPeriodMode: ReportPeriodMode = ReportPeriodMode.DAY_END,
+    reportYear: Int = Calendar.getInstance().get(Calendar.YEAR),
+    reportMonth: Int = Calendar.getInstance().get(Calendar.MONTH) + 1,
+    reportDay: Int = Calendar.getInstance().get(Calendar.DAY_OF_MONTH),
     onSelectDayEndDate: (Long) -> Unit = {},
+    onSelectReportPeriod: (ReportPeriodMode, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    onPrintPeriodicReport: (ReportPeriodMode, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     onPrintDayEnd: (DayEndReportData) -> Unit = {},
     onShareDayEndPng: (DayEndReportData) -> Unit = {},
     onShareDayEndPdf: (DayEndReportData) -> Unit = {}
@@ -234,19 +246,57 @@ fun OfflineReportsPane(
             }
         }
 
-        // Analytics Sub-Tabs
+        // Analytics Sub-Tabs + Quick POS Printer Actions
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReportSubTab.entries.forEach { tab ->
-                    FilterChip(
-                        selected = activeSubTab == tab,
-                        onClick = { activeSubTab = tab },
-                        label = { Text(tab.title, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = FreshStockColors.NavyDark,
-                            selectedLabelColor = Color.White
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReportSubTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = activeSubTab == tab,
+                            onClick = { activeSubTab = tab },
+                            label = { Text(tab.title, maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FreshStockColors.NavyDark,
+                                selectedLabelColor = Color.White
+                            )
                         )
-                    )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onPrintPeriodicReport(ReportPeriodMode.DAY_END, reportYear, reportMonth, reportDay) },
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Day-End", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onPrintPeriodicReport(ReportPeriodMode.MONTH_END, reportYear, reportMonth, reportDay) },
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Month-End", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onPrintPeriodicReport(ReportPeriodMode.ANNUAL, reportYear, reportMonth, reportDay) },
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Annual", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -374,8 +424,14 @@ fun OfflineReportsPane(
                     DayEndPrintoutCard(
                         dayEndReport = dayEndReport,
                         dayEndDateMillis = dayEndDateMillis,
+                        reportPeriodMode = reportPeriodMode,
+                        reportYear = reportYear,
+                        reportMonth = reportMonth,
+                        reportDay = reportDay,
                         currencyCode = currencyCode,
                         onSelectDate = onSelectDayEndDate,
+                        onSelectPeriod = onSelectReportPeriod,
+                        onPrintPeriodicPos = onPrintPeriodicReport,
                         onPrintPos = onPrintDayEnd,
                         onSharePng = onShareDayEndPng,
                         onSharePdf = onShareDayEndPdf
@@ -386,18 +442,32 @@ fun OfflineReportsPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayEndPrintoutCard(
     dayEndReport: DayEndReportData?,
     dayEndDateMillis: Long,
+    reportPeriodMode: ReportPeriodMode,
+    reportYear: Int,
+    reportMonth: Int,
+    reportDay: Int,
     currencyCode: String,
     onSelectDate: (Long) -> Unit,
+    onSelectPeriod: (ReportPeriodMode, Int, Int, Int) -> Unit,
+    onPrintPeriodicPos: (ReportPeriodMode, Int, Int, Int) -> Unit,
     onPrintPos: (DayEndReportData) -> Unit,
     onSharePng: (DayEndReportData) -> Unit,
     onSharePdf: (DayEndReportData) -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val todayMs = remember { System.currentTimeMillis() }
+    var yearText by remember(reportYear) { mutableStateOf(reportYear.toString()) }
+    var monthText by remember(reportMonth) { mutableStateOf(reportMonth.toString()) }
+    var dayText by remember(reportDay) { mutableStateOf(reportDay.toString()) }
+
+    val parsedYear = yearText.toIntOrNull()?.coerceIn(2000, 2100) ?: reportYear
+    val parsedMonth = monthText.toIntOrNull()?.coerceIn(1, 12) ?: reportMonth
+    val parsedDay = dayText.toIntOrNull()?.coerceIn(1, 31) ?: reportDay
 
     Card(
         shape = ContinuousRoundedCornerShape(18.dp),
@@ -406,25 +476,30 @@ private fun DayEndPrintoutCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Column {
                     Text(
-                        "Day-End Printout & Cashflow Summary",
+                        "${reportPeriodMode.shortLabel} Printout & Cashflow Summary",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = FreshStockColors.NavyDark
                     )
+                    val activeLabel = when (reportPeriodMode) {
+                        ReportPeriodMode.DAY_END -> dateFmt.format(Date(dayEndDateMillis))
+                        ReportPeriodMode.MONTH_END -> "%04d-%02d".format(Locale.US, parsedYear, parsedMonth)
+                        ReportPeriodMode.ANNUAL -> "%04d".format(Locale.US, parsedYear)
+                    }
                     Text(
-                        "Selected Date: ${dateFmt.format(Date(dayEndDateMillis))}",
+                        "Previewing Period: $activeLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = FreshStockColors.TextSecondary
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { onSelectDate(dayEndDateMillis - TimeUnit.DAYS.toMillis(1)) }) {
                         Text("< Prev Day")
                     }
@@ -437,22 +512,115 @@ private fun DayEndPrintoutCard(
                 }
             }
 
+            // Flexible Day / Month / Year Input Row + Preview Period Switcher
+            Surface(
+                color = FreshStockColors.SurfaceMuted,
+                shape = ContinuousRoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ReportPeriodMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = reportPeriodMode == mode,
+                                onClick = { onSelectPeriod(mode, parsedYear, parsedMonth, parsedDay) },
+                                label = { Text("${mode.shortLabel} Preview", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = FreshStockColors.GreenPrimary,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = dayText,
+                            onValueChange = { raw -> dayText = raw.filter { it.isDigit() }.take(2) },
+                            label = { Text("Day (1-31)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        OutlinedTextField(
+                            value = monthText,
+                            onValueChange = { raw -> monthText = raw.filter { it.isDigit() }.take(2) },
+                            label = { Text("Month (1-12)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(0.85f)
+                        )
+                        OutlinedTextField(
+                            value = yearText,
+                            onValueChange = { raw -> yearText = raw.filter { it.isDigit() }.take(4) },
+                            label = { Text("Year (YYYY)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FreshDatePickerField(
+                            label = "Calendar Date",
+                            dateMillis = dayEndDateMillis,
+                            onDateSelected = { picked -> onSelectDate(picked) },
+                            modifier = Modifier.weight(1.3f)
+                        )
+                        Button(
+                            onClick = { onSelectPeriod(reportPeriodMode, parsedYear, parsedMonth, parsedDay) },
+                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
+                            shape = ContinuousRoundedCornerShape(10.dp)
+                        ) {
+                            Text("Load Period", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
             if (dayEndReport == null) {
                 Text(
-                    "Loading Day-End summary for ${dateFmt.format(Date(dayEndDateMillis))}...",
+                    "Loading summary...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = FreshStockColors.TextSecondary
                 )
             } else {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Button(
-                        onClick = { onPrintPos(dayEndReport) },
+                        onClick = { onPrintPeriodicPos(ReportPeriodMode.DAY_END, parsedYear, parsedMonth, parsedDay) },
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
                         shape = ContinuousRoundedCornerShape(10.dp)
                     ) {
                         Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Print to POS Printer", maxLines = 1, softWrap = false)
+                        Text("Print Day-End", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = { onPrintPeriodicPos(ReportPeriodMode.MONTH_END, parsedYear, parsedMonth, parsedDay) },
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyMid),
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Print Month-End", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = { onPrintPeriodicPos(ReportPeriodMode.ANNUAL, parsedYear, parsedMonth, parsedDay) },
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
+                        shape = ContinuousRoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Print Annual Report", maxLines = 1, softWrap = false)
                     }
                     Button(
                         onClick = { onSharePng(dayEndReport) },

@@ -77,6 +77,9 @@ interface SalesDao {
     @Query("SELECT * FROM sales WHERE id = :saleId LIMIT 1")
     suspend fun getSaleById(saleId: String): SaleEntity?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM sales WHERE receipt_number = :receiptNumber)")
+    suspend fun receiptNumberExists(receiptNumber: String): Boolean
+
     @Query("SELECT * FROM sale_items WHERE sale_id = :saleId")
     suspend fun getSaleItems(saleId: String): List<SaleItemEntity>
 

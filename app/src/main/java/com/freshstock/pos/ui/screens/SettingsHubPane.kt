@@ -94,6 +94,9 @@ fun SettingsHubPane(
     printerProfiles: List<PrinterProfile>,
     appPreferences: AppPreferences,
     pairedBtDevices: List<PairedBtDeviceUi>,
+    isBluetoothSupported: Boolean = true,
+    isBluetoothEnabled: Boolean = true,
+    isScanningBluetooth: Boolean = false,
     onSavePreferences: (AppPreferences) -> Unit,
     onSaveCompanyDetails: (
         companyName: String,
@@ -110,6 +113,7 @@ fun SettingsHubPane(
     onSaveCurrency: (code: String, name: String, symbol: String, ratePerUsd: Double, isActive: Boolean) -> Unit,
     onSaveMassUnit: (code: String, label: String, gramsPerUnit: Double, isDefaultPos: Boolean, isActive: Boolean) -> Unit,
     onCreateLocalBackup: () -> Unit,
+    onUploadCloudBackupNow: () -> Unit = {},
     onExportBackupToExternal: () -> Unit,
     onRestoreBackupFromFile: () -> Unit,
     onRestoreSavedBackup: (LocalBackupEntity) -> Unit,
@@ -118,9 +122,11 @@ fun SettingsHubPane(
     onSavePrinterProfile: (profile: PrinterProfile, makeDefault: Boolean) -> Unit,
     onSetDefaultPrinter: (profileId: String) -> Unit,
     onDeletePrinterProfile: (profileId: String) -> Unit,
+    onCheckBtState: () -> Unit = {},
     onRefreshBtDevices: () -> Unit,
     onTestPrint: () -> Unit,
     onFlushPrintQueue: () -> Unit,
+    onClearPrintQueue: () -> Unit = {},
     onPairPortal: (portalUrl: String, pairingCode: String) -> Unit,
     onSyncNow: () -> Unit,
     onPingSubscription: () -> Unit
@@ -187,12 +193,17 @@ fun SettingsHubPane(
                 printerSettings = printerSettings,
                 printJobs = printJobs,
                 pairedBtDevices = pairedBtDevices,
+                isBluetoothSupported = isBluetoothSupported,
+                isBluetoothEnabled = isBluetoothEnabled,
+                isScanningBluetooth = isScanningBluetooth,
                 onSavePrinterProfile = onSavePrinterProfile,
                 onSetDefaultPrinter = onSetDefaultPrinter,
                 onDeletePrinterProfile = onDeletePrinterProfile,
+                onCheckBtState = onCheckBtState,
                 onRefreshBtDevices = onRefreshBtDevices,
                 onTestPrint = onTestPrint,
-                onFlushPrintQueue = onFlushPrintQueue
+                onFlushPrintQueue = onFlushPrintQueue,
+                onClearPrintQueue = onClearPrintQueue
             )
             SettingsTab.PORTAL -> PortalConfigSection(
                 deviceConfig = deviceConfig,
@@ -210,6 +221,7 @@ fun SettingsHubPane(
                 appPreferences = appPreferences,
                 onSavePreferences = onSavePreferences,
                 onCreateLocalBackup = onCreateLocalBackup,
+                onUploadCloudBackupNow = onUploadCloudBackupNow,
                 onExportBackupToExternal = onExportBackupToExternal,
                 onRestoreBackupFromFile = onRestoreBackupFromFile,
                 onRestoreSavedBackup = onRestoreSavedBackup,

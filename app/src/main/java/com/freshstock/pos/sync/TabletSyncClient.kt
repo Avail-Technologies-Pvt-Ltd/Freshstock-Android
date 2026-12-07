@@ -9,8 +9,12 @@ import com.freshstock.pos.domain.subscription.SubscriptionPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -97,7 +101,8 @@ class TabletSyncClient @Inject constructor(
                     subscriptionEndsAt = existing?.subscriptionEndsAt ?: 0L,
                     gracePeriodDays = existing?.gracePeriodDays ?: SubscriptionPolicy.DEFAULT_GRACE_DAYS,
                     lastPortalPingAt = System.currentTimeMillis(),
-                    portalRegistered = true
+                    portalRegistered = true,
+                    logoPath = existing?.logoPath ?: ""
                 )
                 val withSub = mergeSubscriptionSnapshot(updated, json.optJSONObject("subscription"))
                 reportsDao.saveDeviceConfig(withSub)
@@ -173,7 +178,8 @@ class TabletSyncClient @Inject constructor(
                     subscriptionEndsAt = existing?.subscriptionEndsAt ?: (now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS),
                     gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS,
                     lastPortalPingAt = now,
-                    portalRegistered = true
+                    portalRegistered = true,
+                    logoPath = existing?.logoPath ?: ""
                 )
                 val savedConfig = mergeSubscriptionSnapshot(baseConfig, json.optJSONObject("subscription"))
                 reportsDao.saveDeviceConfig(savedConfig)
@@ -226,7 +232,11 @@ class TabletSyncClient @Inject constructor(
             val json = JSONObject(resText)
             val subJson = json.optJSONObject("subscription") ?: error("Missing subscription payload")
             val updated = mergeSubscriptionSnapshot(config, subJson)
-            reportsDao.saveDeviceConfig(updated)
+            reportsDao.updateSubscriptionWindow(
+                subscriptionEndsAt = updated.subscriptionEndsAt,
+                gracePeriodDays = updated.gracePeriodDays,
+                lastPortalPingAt = updated.lastPortalPingAt ?: System.currentTimeMillis()
+            )
             val grabbedArr = json.optJSONArray("grabbedTokens")
             val grabbedCodes = buildList {
                 if (grabbedArr != null) {
@@ -268,7 +278,11 @@ class TabletSyncClient @Inject constructor(
             val json = JSONObject(resText)
             val subJson = json.optJSONObject("subscription") ?: error("Missing subscription payload")
             val updated = mergeSubscriptionSnapshot(config, subJson)
-            reportsDao.saveDeviceConfig(updated)
+            reportsDao.updateSubscriptionWindow(
+                subscriptionEndsAt = updated.subscriptionEndsAt,
+                gracePeriodDays = updated.gracePeriodDays,
+                lastPortalPingAt = updated.lastPortalPingAt ?: System.currentTimeMillis()
+            )
             parseSubscriptionResult(
                 subJson = subJson,
                 appliedDays = json.optInt("appliedDays", 0),
@@ -505,8 +519,78 @@ class TabletSyncClient @Inject constructor(
                 config.copy(lastCatalogSyncAt = serverMs),
                 json.optJSONObject("subscription")
             )
-            reportsDao.saveDeviceConfig(nextCfg)
+            reportsDao.updateCatalogAndSubscriptionSync(
+                lastCatalogSyncAt = nextCfg.lastCatalogSyncAt ?: serverMs,
+                subscriptionEndsAt = nextCfg.subscriptionEndsAt,
+                gracePeriodDays = nextCfg.gracePeriodDays,
+                lastPortalPingAt = nextCfg.lastPortalPingAt ?: System.currentTimeMillis()
+            )
             products.size + categories.size
+        }
+    }
+
+    suspend fun uploadDatabaseBackup(
+        zipFile: File,
+        schemaVersion: Int,
+        checksumSha256: String,
+        triggerType: String = "AUTO_CLOUD"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(zipFile.exists() && zipFile.length() > 0L) { "Backup ZIP file is missing or empty" }
+            ensureRegisteredIfPending()
+            val config = reportsDao.getDeviceConfig() ?: error("Device config not initialized")
+            if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+                error("Portal sync is not paired yet")
+            }
+
+            val urlStr = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/backup"
+            val boundary = "----FreshStockBoundary${UUID.randomUUID().toString().replace("-", "")}"
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                doOutput = true
+                useCaches = false
+                setChunkedStreamingMode(0)
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-device-token", config.deviceToken)
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            }
+
+            fun DataOutputStream.writeFormField(name: String, value: String) {
+                writeBytes("--$boundary\r\n")
+                writeBytes("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                write(value.toByteArray(Charsets.UTF_8))
+                writeBytes("\r\n")
+            }
+
+            DataOutputStream(conn.outputStream).use { out ->
+                out.writeFormField("schemaVersion", schemaVersion.toString())
+                out.writeFormField("checksumSha256", checksumSha256)
+                out.writeFormField("triggerType", triggerType)
+                out.writeFormField("fileName", zipFile.name)
+
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"backupFile\"; filename=\"${zipFile.name}\"\r\n")
+                out.writeBytes("Content-Type: application/zip\r\n\r\n")
+                FileInputStream(zipFile).use { input ->
+                    val buf = ByteArray(8192)
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        out.write(buf, 0, read)
+                    }
+                }
+                out.writeBytes("\r\n--$boundary--\r\n")
+                out.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            if (code !in 200..299) error("HTTP $code: $text")
+            val json = JSONObject(text)
+            json.optString("fileName", zipFile.name)
         }
     }
 

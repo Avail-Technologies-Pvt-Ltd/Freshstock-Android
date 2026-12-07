@@ -21,8 +21,9 @@ object DayEndReportGenerator {
 
     fun shareAsPng(context: Context, data: DayEndReportData) {
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val stamp = data.reportDateLabel.replace("-", "")
-        val outFile = File(exportsDir, "day_end_$stamp.png")
+        val stamp = data.reportDateLabel.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').ifBlank { "report" }
+        val shortTag = data.reportTitle.lowercase().substringBefore(" summary").replace(Regex("[^a-z0-9]+"), "_")
+        val outFile = File(exportsDir, "${shortTag}_$stamp.png")
 
         val bitmap = renderReportBitmap(data)
         FileOutputStream(outFile).use { stream ->
@@ -30,13 +31,14 @@ object DayEndReportGenerator {
         }
         bitmap.recycle()
 
-        shareFile(context, outFile, "image/png", "Day-End Summary ${data.reportDateLabel}")
+        shareFile(context, outFile, "image/png", "${data.reportTitle} (${data.reportDateLabel})")
     }
 
     fun shareAsPdf(context: Context, data: DayEndReportData) {
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val stamp = data.reportDateLabel.replace("-", "")
-        val outFile = File(exportsDir, "day_end_$stamp.pdf")
+        val stamp = data.reportDateLabel.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_').ifBlank { "report" }
+        val shortTag = data.reportTitle.lowercase().substringBefore(" summary").replace(Regex("[^a-z0-9]+"), "_")
+        val outFile = File(exportsDir, "${shortTag}_$stamp.pdf")
 
         val bitmap = renderReportBitmap(data)
         val document = PdfDocument()
@@ -59,7 +61,7 @@ object DayEndReportGenerator {
         document.close()
         bitmap.recycle()
 
-        shareFile(context, outFile, "application/pdf", "Day-End Summary PDF ${data.reportDateLabel}")
+        shareFile(context, outFile, "application/pdf", "${data.reportTitle} PDF (${data.reportDateLabel})")
     }
 
     private fun shareFile(context: Context, file: File, mimeType: String, subject: String) {
@@ -74,9 +76,15 @@ object DayEndReportGenerator {
             putExtra(Intent.EXTRA_STREAM, uri)
             clipData = ClipData.newRawUri(subject, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         val chooser = Intent.createChooser(intent, subject).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         context.startActivity(chooser)
     }
@@ -147,7 +155,7 @@ object DayEndReportGenerator {
             canvas.drawText(data.branchAddress, pad, 118f, whiteSub)
         }
         val genTime = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(data.generatedAtMillis))
-        canvas.drawText("DAY-END SUMMARY  |  Date: ${data.reportDateLabel}  |  Generated: $genTime", pad, 150f, whiteSub)
+        canvas.drawText("${data.reportTitle}  |  Period: ${data.reportDateLabel}  |  Generated: $genTime", pad, 150f, whiteSub)
 
         var y = 215f
         val rightX = width - pad

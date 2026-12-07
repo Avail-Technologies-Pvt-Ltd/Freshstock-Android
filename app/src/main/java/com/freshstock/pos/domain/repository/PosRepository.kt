@@ -41,6 +41,7 @@ import com.freshstock.pos.printing.ReceiptLinePrintData
 import com.freshstock.pos.printing.ReceiptLogoEncoder
 import com.freshstock.pos.printing.ReceiptPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
+import com.freshstock.pos.printing.ReportPeriodMode
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
 import java.text.SimpleDateFormat
@@ -325,7 +326,7 @@ class PosRepository @Inject constructor(
         inventoryDao.insertInvoiceItems(invoiceItems)
         inventoryDao.insertBatches(batches)
         inventoryDao.insertStockMovements(movements)
-        reportsDao.saveDeviceConfig(config.copy(nextBatchSeq = batchSeq))
+        reportsDao.setNextBatchSeq(batchSeq)
         invoiceId
     }
 
@@ -350,9 +351,15 @@ class PosRepository @Inject constructor(
 
         val now = System.currentTimeMillis()
         val saleId = UUID.randomUUID().toString()
-        val receiptNumber = "${config.branchCode}-${config.terminalCode}-${
-            config.nextReceiptSeq.toString().padStart(6, '0')
-        }"
+        var candidateSeq = config.nextReceiptSeq.coerceAtLeast(1L)
+        var receiptNumber: String
+        while (true) {
+            receiptNumber = "${config.branchCode}-${config.terminalCode}-${
+                candidateSeq.toString().padStart(6, '0')
+            }"
+            if (!salesDao.receiptNumberExists(receiptNumber)) break
+            candidateSeq++
+        }
 
         var subtotalCents = 0L
         var taxTotalCents = 0L
@@ -514,7 +521,7 @@ class PosRepository @Inject constructor(
         salesDao.insertBatchAllocations(allocations)
         salesDao.insertPayments(paymentEntities)
         inventoryDao.insertStockMovements(movements)
-        reportsDao.incrementReceiptSeq()
+        reportsDao.setNextReceiptSeq(candidateSeq + 1L)
 
         val displayPayments = paymentEntities.map { p ->
             p.copy(
@@ -818,7 +825,7 @@ class PosRepository @Inject constructor(
                     createdAt = now
                 )
             )
-            reportsDao.saveDeviceConfig(config.copy(nextBatchSeq = batchSeq + 1))
+            reportsDao.setNextBatchSeq(batchSeq + 1)
         } else {
             val deductQty = kotlin.math.abs(deltaBaseGrams)
             val batches = inventoryDao.getActiveFifoBatches(productId, config.branchId)
@@ -916,22 +923,20 @@ class PosRepository @Inject constructor(
         receiptFooter: String
     ) = db.withTransaction {
         val existing = reportsDao.getDeviceConfig() ?: error("Device not configured")
-        reportsDao.saveDeviceConfig(
-            existing.copy(
-                companyName = companyName.trim().ifBlank { existing.companyName },
-                branchName = branchName.trim().ifBlank { existing.branchName },
-                branchCode = branchCode.trim().uppercase().ifBlank { existing.branchCode },
-                branchAddress = branchAddress.trim(),
-                phone = phone.trim(),
-                taxNumber = taxNumber.trim(),
-                receiptFooter = receiptFooter.trim()
-            )
+        reportsDao.updateCompanyProfileFields(
+            companyName = companyName.trim().ifBlank { existing.companyName },
+            branchName = branchName.trim().ifBlank { existing.branchName },
+            branchCode = branchCode.trim().uppercase().ifBlank { existing.branchCode },
+            branchAddress = branchAddress.trim(),
+            phone = phone.trim(),
+            taxNumber = taxNumber.trim(),
+            receiptFooter = receiptFooter.trim()
         )
     }
 
     suspend fun updateCompanyLogo(logoPath: String) = db.withTransaction {
-        val existing = reportsDao.getDeviceConfig() ?: error("Device not configured")
-        reportsDao.saveDeviceConfig(existing.copy(logoPath = logoPath))
+        reportsDao.getDeviceConfig() ?: error("Device not configured")
+        reportsDao.updateCompanyLogoPath(logoPath)
     }
 
     suspend fun applyMassPriceUpdates(updates: List<Pair<String, Long>>) = db.withTransaction {
@@ -1385,7 +1390,7 @@ class PosRepository @Inject constructor(
         inventoryDao.insertCreditNoteItems(cnItems)
         if (movements.isNotEmpty()) inventoryDao.insertStockMovements(movements)
         if (batchSeq != config.nextBatchSeq) {
-            reportsDao.saveDeviceConfig(config.copy(nextBatchSeq = batchSeq))
+            reportsDao.setNextBatchSeq(batchSeq)
         }
         note
     }
@@ -1571,7 +1576,7 @@ class PosRepository @Inject constructor(
         inventoryDao.insertStockTransferItems(items)
         inventoryDao.insertBatches(batches)
         inventoryDao.insertStockMovements(movements)
-        reportsDao.saveDeviceConfig(config.copy(nextBatchSeq = batchSeq))
+        reportsDao.setNextBatchSeq(batchSeq)
         transfer
     }
 
@@ -1993,10 +1998,9 @@ class PosRepository @Inject constructor(
         expenseDao.clearAllDismissals()
     }
 
-    // ─── Day-End Printout Builder ────────────────────────────────────────
+    // ─── Day-End, Month-End & Annual Printout Builders ────────────────────
 
     suspend fun buildDayEndReportData(dateMillis: Long, generatedBy: String): DayEndReportData {
-        val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
         val cal = Calendar.getInstance().apply {
             timeInMillis = dateMillis
             set(Calendar.HOUR_OF_DAY, 0)
@@ -2007,6 +2011,59 @@ class PosRepository @Inject constructor(
         val startMs = cal.timeInMillis
         val endMs = startMs + 86_399_999L
         val dateLabel = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(startMs))
+        return buildPeriodReportData(
+            startMs = startMs,
+            endMs = endMs,
+            periodLabel = dateLabel,
+            reportTitle = ReportPeriodMode.DAY_END.reportTitle,
+            reportFooter = ReportPeriodMode.DAY_END.reportFooter,
+            generatedBy = generatedBy
+        )
+    }
+
+    suspend fun buildMonthEndReportData(year: Int, month1to12: Int, generatedBy: String): DayEndReportData {
+        val (startMs, endMs, label) = computeReportPeriodWindow(
+            mode = ReportPeriodMode.MONTH_END,
+            year = year,
+            month1to12 = month1to12,
+            dayOfMonth = 1
+        )
+        return buildPeriodReportData(
+            startMs = startMs,
+            endMs = endMs,
+            periodLabel = label,
+            reportTitle = ReportPeriodMode.MONTH_END.reportTitle,
+            reportFooter = ReportPeriodMode.MONTH_END.reportFooter,
+            generatedBy = generatedBy
+        )
+    }
+
+    suspend fun buildAnnualReportData(year: Int, generatedBy: String): DayEndReportData {
+        val (startMs, endMs, label) = computeReportPeriodWindow(
+            mode = ReportPeriodMode.ANNUAL,
+            year = year,
+            month1to12 = 1,
+            dayOfMonth = 1
+        )
+        return buildPeriodReportData(
+            startMs = startMs,
+            endMs = endMs,
+            periodLabel = label,
+            reportTitle = ReportPeriodMode.ANNUAL.reportTitle,
+            reportFooter = ReportPeriodMode.ANNUAL.reportFooter,
+            generatedBy = generatedBy
+        )
+    }
+
+    private suspend fun buildPeriodReportData(
+        startMs: Long,
+        endMs: Long,
+        periodLabel: String,
+        reportTitle: String,
+        reportFooter: String,
+        generatedBy: String
+    ): DayEndReportData {
+        val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
 
         val salesTotals = reportsDao.getDayEndSalesTotals(startMs, endMs)
         val invoiceTotals = reportsDao.getDayEndInvoiceTotals(startMs, endMs)
@@ -2086,7 +2143,7 @@ class PosRepository @Inject constructor(
             phone = config.phone,
             branchAddress = config.branchAddress,
             taxNumber = config.taxNumber,
-            reportDateLabel = dateLabel,
+            reportDateLabel = periodLabel,
             generatedAtMillis = System.currentTimeMillis(),
             generatedBy = generatedBy,
             currencyCode = config.currencyCode,
@@ -2105,21 +2162,81 @@ class PosRepository @Inject constructor(
             cashflowInflowCents = totalInflow,
             cashflowOutflowCents = totalOutflow,
             netCashflowCents = totalInflow - totalOutflow,
-            cashflowDetails = cashflowDetails
+            cashflowDetails = cashflowDetails,
+            reportTitle = reportTitle,
+            reportFooter = reportFooter
         )
     }
 
     suspend fun queueDayEndPrint(data: DayEndReportData) {
         val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
         val bytes = EscPosFormatter(config.printerWidthMm).formatDayEndReport(data)
+        val jobType = when {
+            data.reportTitle.contains("ANNUAL", ignoreCase = true) -> "ANNUAL_REPORT"
+            data.reportTitle.contains("MONTH", ignoreCase = true) -> "MONTH_END_REPORT"
+            else -> "DAY_END_REPORT"
+        }
         reportsDao.insertPrintJob(
             PrintJobEntity(
                 id = UUID.randomUUID().toString(),
-                jobType = "DAY_END_REPORT",
+                jobType = jobType,
                 escposPayload = bytes,
                 status = "QUEUED",
                 createdAt = System.currentTimeMillis()
             )
         )
+    }
+
+    suspend fun clearPrintQueue() {
+        reportsDao.clearPrintQueue()
+    }
+}
+
+fun computeReportPeriodWindow(
+    mode: ReportPeriodMode,
+    year: Int,
+    month1to12: Int,
+    dayOfMonth: Int
+): Triple<Long, Long, String> {
+    val safeYear = year.coerceIn(2000, 2100)
+    val safeMonth = month1to12.coerceIn(1, 12)
+    val cal = Calendar.getInstance().apply {
+        clear()
+        set(Calendar.YEAR, safeYear)
+        set(Calendar.MONTH, safeMonth - 1)
+        set(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return when (mode) {
+        ReportPeriodMode.DAY_END -> {
+            val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val safeDay = dayOfMonth.coerceIn(1, maxDay)
+            cal.set(Calendar.DAY_OF_MONTH, safeDay)
+            val startMs = cal.timeInMillis
+            val endMs = startMs + 86_399_999L
+            val label = "%04d-%02d-%02d".format(Locale.US, safeYear, safeMonth, safeDay)
+            Triple(startMs, endMs, label)
+        }
+        ReportPeriodMode.MONTH_END -> {
+            val startMs = cal.timeInMillis
+            val lastDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            cal.set(Calendar.DAY_OF_MONTH, lastDay)
+            val endMs = cal.timeInMillis + 86_399_999L
+            val label = "%04d-%02d".format(Locale.US, safeYear, safeMonth)
+            Triple(startMs, endMs, label)
+        }
+        ReportPeriodMode.ANNUAL -> {
+            cal.set(Calendar.MONTH, Calendar.JANUARY)
+            cal.set(Calendar.DAY_OF_MONTH, 1)
+            val startMs = cal.timeInMillis
+            cal.set(Calendar.MONTH, Calendar.DECEMBER)
+            cal.set(Calendar.DAY_OF_MONTH, 31)
+            val endMs = cal.timeInMillis + 86_399_999L
+            val label = "%04d".format(Locale.US, safeYear)
+            Triple(startMs, endMs, label)
+        }
     }
 }

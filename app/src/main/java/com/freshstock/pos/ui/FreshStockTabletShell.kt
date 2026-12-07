@@ -90,6 +90,7 @@ import com.freshstock.pos.domain.repository.IncomingTransferLineDraft
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
 import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
+import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
 import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.printing.DayEndReportData
@@ -97,6 +98,7 @@ import com.freshstock.pos.printing.PrinterProfile
 import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
+import com.freshstock.pos.printing.ReportPeriodMode
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
 import com.freshstock.pos.ui.components.FreshAlertItem
@@ -151,6 +153,9 @@ data class UiCartItem(
         overrideDisplayTotalCents ?: CurrencyConverter.toDisplayCents(lineTotalUsdCents, ratePerUsd)
 }
 
+internal fun shouldShowSubscriptionNavPill(sub: SubscriptionSnapshot): Boolean =
+    sub.status != SubscriptionStatus.ACTIVE || sub.daysRemaining < 4
+
 @Composable
 fun FreshStockTabletShell(
     state: PosUiState,
@@ -184,6 +189,8 @@ fun FreshStockTabletShell(
     onDismissAlert: (FreshAlertItem) -> Unit,
     onRestoreDismissedAlerts: () -> Unit,
     onSelectDayEndDate: (Long) -> Unit,
+    onSelectReportPeriod: (ReportPeriodMode, Int, Int, Int) -> Unit = { _, _, _, _ -> },
+    onPrintPeriodicReport: (ReportPeriodMode, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     onPrintDayEnd: (DayEndReportData) -> Unit,
     onShareDayEndPng: (DayEndReportData) -> Unit,
     onShareDayEndPdf: (DayEndReportData) -> Unit,
@@ -209,6 +216,7 @@ fun FreshStockTabletShell(
     onReprintSale: (String) -> Unit,
     onVoidSale: (String, String) -> Unit,
     onCreateLocalBackup: () -> Unit,
+    onUploadCloudBackupNow: () -> Unit = {},
     onExportBackupExternal: () -> Unit,
     onRestoreBackupFile: () -> Unit,
     onRestoreSavedBackup: (LocalBackupEntity) -> Unit,
@@ -217,9 +225,11 @@ fun FreshStockTabletShell(
     onSavePrinterProfile: (PrinterProfile, Boolean) -> Unit,
     onSetDefaultPrinter: (String) -> Unit,
     onDeletePrinterProfile: (String) -> Unit,
+    onCheckBtState: () -> Unit = {},
     onRefreshBtDevices: () -> Unit,
     onTestPrint: () -> Unit,
     onFlushPrintQueue: () -> Unit,
+    onClearPrintQueue: () -> Unit = {},
     onPairPortal: (String, String) -> Unit,
     onSyncNow: () -> Unit,
     onPingSubscription: () -> Unit,
@@ -414,42 +424,44 @@ fun FreshStockTabletShell(
 
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 val sub = state.subscriptionSnapshot
-                                val subDateText = remember(sub.expiresAtMs) {
-                                    java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.US).format(java.util.Date(sub.expiresAtMs))
-                                }
-                                val (pillBg, pillFg, pillText) = when (sub.status) {
-                                    SubscriptionStatus.ACTIVE -> Triple(
-                                        FreshStockColors.GreenSoft,
-                                        FreshStockColors.GreenPrimary,
-                                        "Sub: ${sub.daysRemaining}d left (Exp $subDateText)"
-                                    )
-                                    SubscriptionStatus.GRACE -> Triple(
-                                        FreshStockColors.WarningSoft,
-                                        FreshStockColors.WarningAmber,
-                                        "Grace: ${sub.graceDaysRemaining}d left"
-                                    )
-                                    SubscriptionStatus.READ_ONLY -> Triple(
-                                        FreshStockColors.ErrorSoft,
-                                        FreshStockColors.ErrorRed,
-                                        "READ-ONLY"
-                                    )
-                                }
-                                Surface(
-                                    color = pillBg,
-                                    shape = ContinuousRoundedCornerShape(999.dp),
-                                    onClick = {
-                                        if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS else onPingSubscription()
+                                if (shouldShowSubscriptionNavPill(sub)) {
+                                    val subDateText = remember(sub.expiresAtMs) {
+                                        java.text.SimpleDateFormat("MMM dd, yyyy", java.util.Locale.US).format(java.util.Date(sub.expiresAtMs))
                                     }
-                                ) {
-                                    Text(
-                                        text = pillText,
-                                        color = pillFg,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                    )
+                                    val (pillBg, pillFg, pillText) = when (sub.status) {
+                                        SubscriptionStatus.ACTIVE -> Triple(
+                                            FreshStockColors.WarningSoft,
+                                            FreshStockColors.WarningAmber,
+                                            "Sub: ${sub.daysRemaining}d left (Exp $subDateText)"
+                                        )
+                                        SubscriptionStatus.GRACE -> Triple(
+                                            FreshStockColors.WarningSoft,
+                                            FreshStockColors.WarningAmber,
+                                            "Grace: ${sub.graceDaysRemaining}d left"
+                                        )
+                                        SubscriptionStatus.READ_ONLY -> Triple(
+                                            FreshStockColors.ErrorSoft,
+                                            FreshStockColors.ErrorRed,
+                                            "READ-ONLY"
+                                        )
+                                    }
+                                    Surface(
+                                        color = pillBg,
+                                        shape = ContinuousRoundedCornerShape(999.dp),
+                                        onClick = {
+                                            if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS else onPingSubscription()
+                                        }
+                                    ) {
+                                        Text(
+                                            text = pillText,
+                                            color = pillFg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
                                 }
                                 if (pendingPrints > 0) {
                                     Surface(color = FreshStockColors.WarningSoft, shape = ContinuousRoundedCornerShape(8.dp)) {
@@ -723,7 +735,13 @@ fun FreshStockTabletShell(
                                 onSyncNow = onSyncNow,
                                 dayEndReport = state.dayEndReport,
                                 dayEndDateMillis = state.dayEndDateMillis,
+                                reportPeriodMode = state.dayEndPeriodMode,
+                                reportYear = state.reportYear,
+                                reportMonth = state.reportMonth,
+                                reportDay = state.reportDay,
                                 onSelectDayEndDate = onSelectDayEndDate,
+                                onSelectReportPeriod = onSelectReportPeriod,
+                                onPrintPeriodicReport = onPrintPeriodicReport,
                                 onPrintDayEnd = onPrintDayEnd,
                                 onShareDayEndPng = onShareDayEndPng,
                                 onShareDayEndPdf = onShareDayEndPdf
@@ -739,6 +757,9 @@ fun FreshStockTabletShell(
                                 printerProfiles = state.printerProfiles,
                                 appPreferences = state.appPreferences,
                                 pairedBtDevices = state.pairedBtDevices,
+                                isBluetoothSupported = state.isBluetoothSupported,
+                                isBluetoothEnabled = state.isBluetoothEnabled,
+                                isScanningBluetooth = state.isScanningBluetooth,
                                 onSavePreferences = onSavePreferences,
                                 onSaveCompanyDetails = onSaveCompanyDetails,
                                 onPickCompanyLogo = onPickCompanyLogo,
@@ -747,6 +768,7 @@ fun FreshStockTabletShell(
                                 onSaveCurrency = onSaveCurrency,
                                 onSaveMassUnit = onSaveMassUnit,
                                 onCreateLocalBackup = onCreateLocalBackup,
+                                onUploadCloudBackupNow = onUploadCloudBackupNow,
                                 onExportBackupToExternal = onExportBackupExternal,
                                 onRestoreBackupFromFile = onRestoreBackupFile,
                                 onRestoreSavedBackup = onRestoreSavedBackup,
@@ -755,9 +777,11 @@ fun FreshStockTabletShell(
                                 onSavePrinterProfile = onSavePrinterProfile,
                                 onSetDefaultPrinter = onSetDefaultPrinter,
                                 onDeletePrinterProfile = onDeletePrinterProfile,
+                                onCheckBtState = onCheckBtState,
                                 onRefreshBtDevices = onRefreshBtDevices,
                                 onTestPrint = onTestPrint,
                                 onFlushPrintQueue = onFlushPrintQueue,
+                                onClearPrintQueue = onClearPrintQueue,
                                 onPairPortal = onPairPortal,
                                 onSyncNow = onSyncNow,
                                 onPingSubscription = onPingSubscription

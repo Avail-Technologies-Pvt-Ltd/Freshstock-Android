@@ -8,6 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.freshstock.pos.preferences.AppPreferencesStore
+import com.freshstock.pos.sync.TabletSyncClient
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.util.concurrent.TimeUnit
@@ -17,18 +18,32 @@ class LocalBackupWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val backupManager: LocalBackupManager,
-    private val appPreferencesStore: AppPreferencesStore
+    private val appPreferencesStore: AppPreferencesStore,
+    private val tabletSyncClient: TabletSyncClient
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
         val prefs = appPreferencesStore.load()
-        if (!prefs.autoBackupDaily) return Result.success()
+        if (!prefs.autoBackupDaily && !prefs.autoBackupCloud) return Result.success()
         return runCatching {
-            backupManager.createBackup(
+            val rec = backupManager.createBackup(
                 triggerType = "AUTO_SCHEDULED",
                 externalDirectoryUri = null,
                 keepCount = prefs.backupRetentionCount
             )
+            if (prefs.autoBackupCloud) {
+                backupManager.getInternalBackupFile(rec.fileName)?.let { zipFile ->
+                    val upload = tabletSyncClient.uploadDatabaseBackup(
+                        zipFile = zipFile,
+                        schemaVersion = rec.schemaVersion,
+                        checksumSha256 = rec.checksumSha256,
+                        triggerType = "AUTO_DAILY"
+                    )
+                    if (upload.isSuccess) {
+                        appPreferencesStore.markCloudBackupSuccess()
+                    }
+                }
+            }
             Result.success()
         }.getOrElse { Result.retry() }
     }

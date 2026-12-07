@@ -9,10 +9,12 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.freshstock.pos.backup.LocalBackupManager
 import com.freshstock.pos.data.local.dao.CatalogDao
 import com.freshstock.pos.data.local.dao.InventoryDao
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.dao.SalesDao
+import com.freshstock.pos.preferences.AppPreferencesStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.Dispatchers
@@ -41,7 +43,9 @@ class SummarySyncWorker @AssistedInject constructor(
     private val salesDao: SalesDao,
     private val inventoryDao: InventoryDao,
     private val catalogDao: CatalogDao,
-    private val tabletSyncClient: TabletSyncClient
+    private val tabletSyncClient: TabletSyncClient,
+    private val backupManager: LocalBackupManager,
+    private val appPreferencesStore: AppPreferencesStore
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
@@ -233,11 +237,35 @@ class SummarySyncWorker @AssistedInject constructor(
                 body = valuationBody.toString()
             )
 
-            reportsDao.saveDeviceConfig(config.copy(lastSummarySyncAt = System.currentTimeMillis()))
+            reportsDao.updateLastSummarySyncAt(System.currentTimeMillis())
             // Auto-grab any newly issued Portal subscription tokens, push portal-approved staff, then pull catalog
             runCatching { tabletSyncClient.pingSubscription() }
             tabletSyncClient.pushSyncedStaff()
             tabletSyncClient.pullCatalogDelta()
+            val prefs = appPreferencesStore.load()
+            val cloudIntervalMs = TimeUnit.HOURS.toMillis(6)
+            if (prefs.autoBackupCloud &&
+                System.currentTimeMillis() - appPreferencesStore.getLastCloudBackupAtMs() >= cloudIntervalMs
+            ) {
+                runCatching {
+                    val rec = backupManager.createBackup(
+                        triggerType = "AUTO_CLOUD",
+                        externalDirectoryUri = null,
+                        keepCount = prefs.backupRetentionCount
+                    )
+                    backupManager.getInternalBackupFile(rec.fileName)?.let { zipFile ->
+                        val res = tabletSyncClient.uploadDatabaseBackup(
+                            zipFile = zipFile,
+                            schemaVersion = rec.schemaVersion,
+                            checksumSha256 = rec.checksumSha256,
+                            triggerType = "AUTO_CLOUD"
+                        )
+                        if (res.isSuccess) {
+                            appPreferencesStore.markCloudBackupSuccess()
+                        }
+                    }
+                }
+            }
             Result.success()
         } catch (_: Exception) {
             Result.retry()
