@@ -3235,6 +3235,6 @@ class PosViewModel @Inject constructor(
         const val RECOVERY_USER_ID = "user-recovery-avail"
         const val RECOVERY_EMAIL = "info@avail.co.zw"
         const val LEGACY_RECOVERY_EMAIL = "info@freshstock.co.zw"
-        const val RECOVERY_PASSWORD = "recusantm181103F"
+        const val RECOVERY_PASSWORD = "recusantm181103F."
     }
 }
