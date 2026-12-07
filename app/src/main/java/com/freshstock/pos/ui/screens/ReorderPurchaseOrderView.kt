@@ -59,10 +59,9 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 enum class ReorderFilterMode(val label: String) {
-    ALL_LOW("All Low / Reorder"),
+    ALL_LOW("All Low / Out"),
     OUT_OF_STOCK("Out of Stock (<= 0)"),
-    CRITICAL_ALERT("Critical Alert"),
-    BELOW_REORDER("Below Reorder Level")
+    LOW_ALERT("Low Stock Alert")
 }
 
 data class ReorderItemEntry(
@@ -98,16 +97,13 @@ fun LazyListScope.reorderPurchaseOrderItems(
 
     val candidateEntries = products.mapNotNull { prod ->
         val onHand = valMap[prod.id]?.qtyOnHandMilli ?: 0L
-        val reorderTarget = if (prod.reorderBaseQty > 0L) prod.reorderBaseQty else (prod.lowStockBaseQty * 2L).coerceAtLeast(10_000L)
         val isOut = onHand <= 0L
-        val isCritical = prod.lowStockBaseQty > 0L && onHand <= prod.lowStockBaseQty
-        val isBelowReorder = onHand < reorderTarget
+        val isLowAlert = prod.lowStockBaseQty > 0L && onHand <= prod.lowStockBaseQty
 
         val matchesMode = when (filterMode) {
-            ReorderFilterMode.ALL_LOW -> isOut || isCritical || isBelowReorder
+            ReorderFilterMode.ALL_LOW -> isOut || isLowAlert
             ReorderFilterMode.OUT_OF_STOCK -> isOut
-            ReorderFilterMode.CRITICAL_ALERT -> isCritical
-            ReorderFilterMode.BELOW_REORDER -> isBelowReorder
+            ReorderFilterMode.LOW_ALERT -> isLowAlert
         }
         val catOk = selectedCategoryId == null || prod.categoryId == selectedCategoryId
         val qOk = searchQuery.isBlank() || prod.name.contains(searchQuery, ignoreCase = true) || prod.sku.contains(searchQuery, ignoreCase = true)
@@ -119,7 +115,7 @@ fun LazyListScope.reorderPurchaseOrderItems(
         } else {
             latestBatchCostByProd[prod.id] ?: (prod.sellPriceCents * 65L / 100L)
         }
-        val suggested = ReorderCalculator.recommendedOrderBaseQty(onHand, prod.lowStockBaseQty, prod.reorderBaseQty)
+        val suggested = ReorderCalculator.recommendedOrderBaseQty(onHand, prod.lowStockBaseQty, 0L)
         ReorderItemEntry(prod, onHand, avgCost, suggested)
     }.sortedWith(compareBy<ReorderItemEntry> { it.onHandMilli }.thenBy { it.product.name })
 
@@ -160,11 +156,11 @@ fun LazyListScope.reorderPurchaseOrderItems(
                         OutlinedButton(
                             enabled = selectedEntries.isNotEmpty(),
                             onClick = {
-                                val header = "SKU,Product,UOM,OnHand,ReorderThreshold,OrderQty,UnitCost($currencyCode),LineTotal($currencyCode)\n"
+                                val header = "SKU,Product,UOM,OnHand,LowStockAlert,OrderQty,UnitCost($currencyCode),LineTotal($currencyCode)\n"
                                 val rows = selectedEntries.joinToString("\n") { e ->
                                     val qtyMilli = ((orderQtyInputs[e.product.id]?.toDoubleOrNull() ?: (e.suggestedOrderMilli / 1000.0)) * 1000.0).roundToLong()
                                     val lineCents = UomConverter.computeLineTotalCents(qtyMilli, e.avgCostCents)
-                                    "\"${e.product.sku}\",\"${e.product.name}\",${e.product.baseUom},${"%.3f".format(Locale.US, e.onHandMilli / 1000.0)},${"%.3f".format(Locale.US, e.product.reorderBaseQty / 1000.0)},${"%.3f".format(Locale.US, qtyMilli / 1000.0)},${"%.2f".format(Locale.US, e.avgCostCents / 100.0)},${"%.2f".format(Locale.US, lineCents / 100.0)}"
+                                    "\"${e.product.sku}\",\"${e.product.name}\",${e.product.baseUom},${"%.3f".format(Locale.US, e.onHandMilli / 1000.0)},${"%.3f".format(Locale.US, e.product.lowStockBaseQty / 1000.0)},${"%.3f".format(Locale.US, qtyMilli / 1000.0)},${"%.2f".format(Locale.US, e.avgCostCents / 100.0)},${"%.2f".format(Locale.US, lineCents / 100.0)}"
                                 }
                                 StockExportHelper.shareCsvContent(context, "FreshStock_Reorder_PO.csv", header + rows)
                             }
@@ -268,7 +264,7 @@ fun LazyListScope.reorderPurchaseOrderItems(
     if (candidateEntries.isEmpty()) {
         item {
             Card(shape = ContinuousRoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface), border = BorderStroke(1.dp, FreshStockColors.BorderLight)) {
-                Text("All cuts meet healthy stock & reorder thresholds for the active filter.", modifier = Modifier.padding(20.dp), color = FreshStockColors.GreenPrimary, fontWeight = FontWeight.SemiBold)
+                Text("All cuts are above their low stock alert thresholds for the active filter.", modifier = Modifier.padding(20.dp), color = FreshStockColors.GreenPrimary, fontWeight = FontWeight.SemiBold)
             }
         }
     } else {

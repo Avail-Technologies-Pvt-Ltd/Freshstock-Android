@@ -63,6 +63,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.freshstock.pos.data.local.entity.ExpenseCategoryEntity
 import com.freshstock.pos.data.local.entity.ExpenseEntity
 import com.freshstock.pos.data.local.entity.ExpensePaymentEntity
+import com.freshstock.pos.ui.components.FreshDatePickerField
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
 import com.freshstock.pos.ui.components.SearchablePickerField
 import com.freshstock.pos.ui.components.SweetAlertType
@@ -72,7 +73,6 @@ import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
 
 @Composable
@@ -95,9 +95,10 @@ fun ExpensesPane(
         isRecurring: Boolean,
         recurrenceFrequency: String,
         recurrenceIntervalDays: Int,
-        autoMarkPaid: Boolean
+        autoMarkPaid: Boolean,
+        paidAt: Long
     ) -> Unit,
-    onAddExpensePayment: (expenseId: String, amountCents: Long, method: String, reference: String) -> Unit,
+    onAddExpensePayment: (expenseId: String, amountCents: Long, method: String, reference: String, paidAt: Long) -> Unit,
     onUpdateExpenseRecurrence: (
         expenseId: String,
         isRecurring: Boolean,
@@ -431,8 +432,8 @@ fun ExpensesPane(
             categories = expenseCategories,
             currencyCode = currencyCode,
             onDismiss = { showAddExpenseDialog = false },
-            onSave = { catId, catName, item, vendor, totalCents, paidCents, method, ref, dateMs, notes, isRec, freq, days, autoPaid ->
-                onSaveExpense(catId, catName, item, vendor, totalCents, paidCents, method, ref, dateMs, notes, isRec, freq, days, autoPaid)
+            onSave = { catId, catName, item, vendor, totalCents, paidCents, method, ref, dateMs, notes, isRec, freq, days, autoPaid, paidAtMs ->
+                onSaveExpense(catId, catName, item, vendor, totalCents, paidCents, method, ref, dateMs, notes, isRec, freq, days, autoPaid, paidAtMs)
                 showAddExpenseDialog = false
             }
         )
@@ -557,6 +558,7 @@ fun ExpensesPane(
         var amtText by remember { mutableStateOf("%.2f".format(Locale.US, balanceCents / 100.0)) }
         var method by remember { mutableStateOf(exp.defaultPaymentMethod.ifBlank { "CASH" }) }
         var refText by remember { mutableStateOf("") }
+        var paidAtMillis by remember(exp.id) { mutableStateOf(System.currentTimeMillis()) }
         AlertDialog(
             onDismissRequest = { payExpenseTarget = null },
             title = { Text("Pay Expense - ${exp.item}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
@@ -577,6 +579,12 @@ fun ExpensesPane(
                             FilterChip(selected = method == code, onClick = { method = code }, label = { Text(label) })
                         }
                     }
+                    FreshDatePickerField(
+                        label = "Payment Date",
+                        dateMillis = paidAtMillis,
+                        onDateSelected = { paidAtMillis = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(
                         value = amtText,
                         onValueChange = { amtText = it },
@@ -598,7 +606,7 @@ fun ExpensesPane(
                     enabled = cents > 0L,
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
-                        onAddExpensePayment(exp.id, cents, method, refText)
+                        onAddExpensePayment(exp.id, cents, method, refText, paidAtMillis)
                         payExpenseTarget = null
                     }
                 ) { Text("Save Payment") }
@@ -627,7 +635,8 @@ private fun AddExpenseModal(
         isRecurring: Boolean,
         recurrenceFrequency: String,
         recurrenceIntervalDays: Int,
-        autoMarkPaid: Boolean
+        autoMarkPaid: Boolean,
+        paidAt: Long
     ) -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf<ExpenseCategoryEntity?>(categories.firstOrNull()) }
@@ -635,7 +644,9 @@ private fun AddExpenseModal(
     var item by remember { mutableStateOf("") }
     var vendor by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var daysAgoOffset by remember { mutableStateOf(0) }
+    var expenseDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var initialPaidAtMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var userEditedPayDate by remember { mutableStateOf(false) }
     var notes by remember { mutableStateOf("") }
 
     var payNow by remember { mutableStateOf(false) }
@@ -738,17 +749,17 @@ private fun AddExpenseModal(
                             onValueChange = { vendor = it },
                             label = { Text("Vendor / Payee (Optional)") },
                             singleLine = true,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1.1f)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                            listOf(0 to "Today", 1 to "Yesterday", 2 to "2d Ago").forEach { (off, label) ->
-                                FilterChip(
-                                    selected = daysAgoOffset == off,
-                                    onClick = { daysAgoOffset = off },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
+                        FreshDatePickerField(
+                            label = "Expense Date",
+                            dateMillis = expenseDateMillis,
+                            onDateSelected = { picked ->
+                                expenseDateMillis = picked
+                                if (!userEditedPayDate) initialPaidAtMillis = picked
+                            },
+                            modifier = Modifier.weight(0.9f)
+                        )
                     }
 
                     OutlinedTextField(
@@ -780,13 +791,22 @@ private fun AddExpenseModal(
                                         FilterChip(selected = paymentMethod == code, onClick = { paymentMethod = code }, label = { Text(label) })
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(
                                         value = initialPaidText,
                                         onValueChange = { initialPaidText = it },
                                         label = { Text("Paid Now ($currencyCode)") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
+                                        modifier = Modifier.weight(0.9f)
+                                    )
+                                    FreshDatePickerField(
+                                        label = "Payment Date",
+                                        dateMillis = initialPaidAtMillis,
+                                        onDateSelected = {
+                                            initialPaidAtMillis = it
+                                            userEditedPayDate = true
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                     OutlinedTextField(
@@ -848,7 +868,6 @@ private fun AddExpenseModal(
                         enabled = canSubmit,
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                         onClick = {
-                            val expDate = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(daysAgoOffset.toLong())
                             onSave(
                                 selectedCategory?.id,
                                 selectedCategory?.name ?: typedCategoryName.trim(),
@@ -858,12 +877,13 @@ private fun AddExpenseModal(
                                 initialPaidCents,
                                 paymentMethod,
                                 paymentRef.trim(),
-                                expDate,
+                                expenseDateMillis,
                                 notes.trim(),
                                 isRecurring,
                                 recFreq,
                                 customDays.toIntOrNull() ?: 30,
-                                autoMarkPaid
+                                autoMarkPaid,
+                                initialPaidAtMillis
                             )
                         }
                     ) {

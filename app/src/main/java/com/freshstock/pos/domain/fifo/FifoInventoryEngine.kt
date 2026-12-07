@@ -212,9 +212,13 @@ object ReorderCalculator {
     fun recommendedOrderBaseQty(
         onHandMilli: Long,
         lowAlertMilli: Long,
-        reorderTargetMilli: Long
+        reorderTargetMilli: Long = 0L
     ): Long {
-        val target = if (reorderTargetMilli > 0L) reorderTargetMilli else (lowAlertMilli * 2L).coerceAtLeast(10_000L)
+        val target = if (reorderTargetMilli > 0L && reorderTargetMilli != lowAlertMilli) {
+            reorderTargetMilli
+        } else {
+            (lowAlertMilli * 2L).coerceAtLeast(10_000L)
+        }
         return (target - onHandMilli).coerceAtLeast(0L)
     }
 }

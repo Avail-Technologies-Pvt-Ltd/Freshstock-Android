@@ -31,17 +31,20 @@ class DatabaseMigrationTest {
             close()
         }
 
-        // Run all incremental migrations 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 and assert existing rows survive:
+        // Run all incremental migrations 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8 -> 9 -> 10 and assert existing rows survive:
         val migrated = helper.runMigrationsAndValidate(
             testDbName,
-            7,
+            10,
             true,
             DatabaseMigrations.MIGRATION_1_2,
             DatabaseMigrations.MIGRATION_2_3,
             DatabaseMigrations.MIGRATION_3_4,
             DatabaseMigrations.MIGRATION_4_5,
             DatabaseMigrations.MIGRATION_5_6,
-            DatabaseMigrations.MIGRATION_6_7
+            DatabaseMigrations.MIGRATION_6_7,
+            DatabaseMigrations.MIGRATION_7_8,
+            DatabaseMigrations.MIGRATION_8_9,
+            DatabaseMigrations.MIGRATION_9_10
         )
         migrated.query("SELECT name, description, base_uom, reorder_base_qty FROM products WHERE id = 'p1'").use { cursor ->
             assertEquals(true, cursor.moveToFirst())
@@ -76,7 +79,13 @@ class DatabaseMigrationTest {
         }
         migrated.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").use { cursor ->
             assertEquals(true, cursor.moveToFirst())
-            assertEquals(true, cursor.getString(0).contains("username"))
+            val usersDdl = cursor.getString(0)
+            assertEquals(true, usersDdl.contains("username"))
+            assertEquals(true, usersDdl.contains("sync_to_portal"))
+            assertEquals(true, usersDdl.contains("is_tenant_creator"))
+            assertEquals(true, usersDdl.contains("must_change_password"))
+            assertEquals(true, usersDdl.contains("otp_code"))
+            assertEquals(true, usersDdl.contains("otp_expires_at"))
         }
         migrated.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'device_config'").use { cursor ->
             assertEquals(true, cursor.moveToFirst())
@@ -85,6 +94,7 @@ class DatabaseMigrationTest {
             assertEquals(true, ddl.contains("grace_period_days"))
             assertEquals(true, ddl.contains("portal_registered"))
             assertEquals(true, ddl.contains("branch_address"))
+            assertEquals(true, ddl.contains("logo_path"))
         }
     }
 }

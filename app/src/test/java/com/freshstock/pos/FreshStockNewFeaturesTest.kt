@@ -1,20 +1,31 @@
 package com.freshstock.pos
 
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
+import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
+import com.freshstock.pos.data.local.entity.UserEntity
 import com.freshstock.pos.domain.fifo.UomConverter
+import com.freshstock.pos.domain.security.PortalPasswordHasher
+import com.freshstock.pos.preferences.AppPreferences
+import com.freshstock.pos.preferences.evaluatePersistedSession
 import com.freshstock.pos.printing.DayEndCashflowDetailRow
 import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.EscPosFormatter
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.UserRole
+import com.freshstock.pos.ui.canManageAccountPortalSync
+import com.freshstock.pos.ui.isOtpCredentialValid
 import com.freshstock.pos.ui.components.AlertKind
 import com.freshstock.pos.ui.components.buildFreshAlerts
 import com.freshstock.pos.ui.components.formatAlertsForWhatsApp
+import com.freshstock.pos.ui.components.localMillisToUtcDatePickerMillis
+import com.freshstock.pos.ui.components.utcDatePickerMillisToLocalMillis
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 class FreshStockNewFeaturesTest {
@@ -154,5 +165,198 @@ class FreshStockNewFeaturesTest {
         assertTrue(text.contains("4. CASHFLOW SUMMARY"))
         assertTrue(text.contains("5. CASHFLOW DETAILS"))
         assertFalse(text.contains("\u2014"))
+    }
+
+    @Test
+    fun datePickerRoundTripPreservesLocalCalendarDay() {
+        val orig = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 3, 22, 45, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val utcMidnight = localMillisToUtcDatePickerMillis(orig.timeInMillis)
+        val restored = Calendar.getInstance().apply {
+            timeInMillis = utcDatePickerMillisToLocalMillis(utcMidnight, orig.timeInMillis)
+        }
+        assertEquals(2026, restored.get(Calendar.YEAR))
+        assertEquals(Calendar.DECEMBER, restored.get(Calendar.MONTH))
+        assertEquals(3, restored.get(Calendar.DAY_OF_MONTH))
+    }
+
+    @Test
+    fun onlyTenantCreatorManagesPortalAccountSync() {
+        val now = 1_765_000_000_000L
+        val cfg = DeviceConfigEntity(
+            companyId = "c1",
+            companyName = "Prime Cuts",
+            branchId = "b1",
+            branchCode = "BR01",
+            branchName = "Main",
+            terminalId = "t1",
+            terminalCode = "T01",
+            ownerEmail = "creator@prime.co.zw"
+        )
+        val creator = UserEntity(
+            id = "user-owner-abc",
+            companyId = "c1",
+            branchId = "b1",
+            username = "creator@prime.co.zw",
+            fullName = "Tenant Creator",
+            role = UserRole.OWNER.name,
+            pinHash = "9999",
+            isActive = true,
+            updatedAt = now,
+            syncToPortal = true,
+            isTenantCreator = true
+        )
+        val secondOwner = UserEntity(
+            id = "user-owner-other",
+            companyId = "c1",
+            branchId = "b1",
+            username = "coowner",
+            fullName = "Co Owner",
+            role = UserRole.OWNER.name,
+            pinHash = "8888",
+            isActive = true,
+            updatedAt = now,
+            syncToPortal = false,
+            isTenantCreator = false
+        )
+        val manager = UserEntity(
+            id = "user-mgr-1",
+            companyId = "c1",
+            branchId = "b1",
+            username = "mgr",
+            fullName = "Branch Manager",
+            role = UserRole.BRANCH_MANAGER.name,
+            pinHash = "1234",
+            isActive = true,
+            updatedAt = now,
+            syncToPortal = false,
+            isTenantCreator = false
+        )
+        val recovery = UserEntity(
+            id = "user-recovery-avail",
+            companyId = "c1",
+            branchId = "b1",
+            username = "info@avail.co.zw",
+            fullName = "Recovery",
+            role = UserRole.SYSTEM_ADMIN.name,
+            pinHash = "pass",
+            isActive = true,
+            updatedAt = now,
+            syncToPortal = false,
+            isTenantCreator = true
+        )
+
+        val all = listOf(creator, secondOwner, manager, recovery)
+        assertTrue(canManageAccountPortalSync(creator, cfg, all))
+        assertFalse(canManageAccountPortalSync(secondOwner, cfg, all))
+        assertFalse(canManageAccountPortalSync(manager, cfg, all))
+        assertFalse(canManageAccountPortalSync(recovery, cfg, all))
+
+        // Legacy fallback before isTenantCreator flag was set
+        val legacyOwner = creator.copy(isTenantCreator = false)
+        val legacyAll = listOf(legacyOwner, secondOwner, manager)
+        assertTrue(canManageAccountPortalSync(legacyOwner, cfg, legacyAll))
+        assertFalse(canManageAccountPortalSync(secondOwner, cfg, legacyAll))
+    }
+
+    @Test
+    fun otpValidationHandlesValidExpiredAndClearedStates() {
+        val now = 1_765_000_000_000L
+        val otpUser = UserEntity(
+            id = "u-cashier",
+            companyId = "c1",
+            branchId = "b1",
+            username = "cashier1",
+            fullName = "Chipo",
+            role = UserRole.TELLER.name,
+            pinHash = "oldpass",
+            isActive = true,
+            updatedAt = now,
+            mustChangePassword = true,
+            otpCode = "482913",
+            otpExpiresAt = now + 3_600_000L
+        )
+        assertTrue(isOtpCredentialValid(otpUser, "482913", now))
+        assertFalse(isOtpCredentialValid(otpUser, "000000", now))
+        assertFalse(isOtpCredentialValid(otpUser, "482913", now + 4_000_000L))
+        assertFalse(isOtpCredentialValid(otpUser.copy(mustChangePassword = false, otpCode = ""), "482913", now))
+    }
+
+    @Test
+    fun appPreferencesDefaultsSyncIntervalInMinutes() {
+        val defaults = AppPreferences()
+        assertEquals(5, defaults.syncIntervalMinutes)
+    }
+
+    @Test
+    fun portalPasswordHasherMatchesDjangoPbkdf2Format() {
+        val hashed = PortalPasswordHasher.hash("Butchery#2026", explicitSalt = "abcdefghijklmnopqrstuv")
+        assertTrue(hashed.startsWith("pbkdf2_sha256\$720000\$abcdefghijklmnopqrstuv\$"))
+        assertTrue(PortalPasswordHasher.isDjangoHash(hashed))
+        assertTrue(PortalPasswordHasher.verify("Butchery#2026", hashed))
+        assertFalse(PortalPasswordHasher.verify("wrong-pass", hashed))
+        assertTrue(PortalPasswordHasher.verify("1234", "1234"))
+    }
+
+    @Test
+    fun persistedSessionSurvivesAppExitUntilTimeoutLogoutOrReboot() {
+        val t0 = 1_765_000_000_000L
+        // Within 30 min timeout & same bootCount -> stays logged in across app restart
+        assertTrue(
+            evaluatePersistedSession(
+                userId = "user-owner-1",
+                savedLastActivityMs = t0,
+                savedBootCount = 12,
+                currentBootCount = 12,
+                timeoutMinutes = 30,
+                nowMs = t0 + TimeUnit.MINUTES.toMillis(25)
+            )
+        )
+        // Beyond 30 min inactivity -> locked out
+        assertFalse(
+            evaluatePersistedSession(
+                userId = "user-owner-1",
+                savedLastActivityMs = t0,
+                savedBootCount = 12,
+                currentBootCount = 12,
+                timeoutMinutes = 30,
+                nowMs = t0 + TimeUnit.MINUTES.toMillis(31)
+            )
+        )
+        // Timeout = 0 (Never until Logout or Reboot) stays logged in even after hours
+        assertTrue(
+            evaluatePersistedSession(
+                userId = "user-owner-1",
+                savedLastActivityMs = t0,
+                savedBootCount = 12,
+                currentBootCount = 12,
+                timeoutMinutes = 0,
+                nowMs = t0 + TimeUnit.HOURS.toMillis(12)
+            )
+        )
+        // Device powered off / rebooted (bootCount incremented) -> logged out even if timeout = 0
+        assertFalse(
+            evaluatePersistedSession(
+                userId = "user-owner-1",
+                savedLastActivityMs = t0,
+                savedBootCount = 12,
+                currentBootCount = 13,
+                timeoutMinutes = 0,
+                nowMs = t0 + TimeUnit.MINUTES.toMillis(2)
+            )
+        )
+        // Explicitly logged out (cleared userId) -> not restored
+        assertFalse(
+            evaluatePersistedSession(
+                userId = null,
+                savedLastActivityMs = t0,
+                savedBootCount = 12,
+                currentBootCount = 12,
+                timeoutMinutes = 0,
+                nowMs = t0 + 1000L
+            )
+        )
     }
 }

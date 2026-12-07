@@ -146,6 +146,8 @@ data class SyncExpenseRow(
     val item: String,
     val category: String,
     @ColumnInfo(name = "amount_cents") val amountCents: Long,
+    @ColumnInfo(name = "paid_cents") val paidCents: Long,
+    val status: String,
     @ColumnInfo(name = "expense_date") val expenseDate: Long
 )
 
@@ -356,15 +358,20 @@ interface ReportsDao {
             e.item AS item,
             e.category_name AS category,
             e.total_amount_cents AS amount_cents,
+            e.amount_paid_cents AS paid_cents,
+            e.status AS status,
             e.expense_date AS expense_date
         FROM expenses e
         WHERE e.expense_date BETWEEN :startMs AND :endMs
+           OR e.updated_at BETWEEN :startMs AND :endMs
         UNION ALL
         SELECT
             sp.id AS id,
             COALESCE(sup.name || ' (' || si.invoice_number || ')', 'Supplier Payment ' || sp.reference) AS item,
             'Supplier Payment' AS category,
             sp.amount_cents AS amount_cents,
+            sp.amount_cents AS paid_cents,
+            'PAID' AS status,
             sp.paid_at AS expense_date
         FROM supplier_payments sp
         LEFT JOIN supplier_invoices si ON si.id = sp.invoice_id
@@ -376,6 +383,8 @@ interface ReportsDao {
             COALESCE(p.name || ' - ' || ba.reason_name, ba.reason_name) AS item,
             COALESCE(NULLIF(ba.reason_name, ''), 'Shrinkage & Trim') AS category,
             CAST((ABS(ba.qty_delta_milli) * ba.unit_cost_cents) / 1000 AS INTEGER) AS amount_cents,
+            0 AS paid_cents,
+            'INCURRED' AS status,
             ba.created_at AS expense_date
         FROM batch_adjustments ba
         LEFT JOIN products p ON p.id = ba.product_id

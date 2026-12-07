@@ -138,7 +138,8 @@ fun StockManagementPane(
     onCancelTransfer: (String) -> Unit,
     onPrintStockSummary: (StockSummaryPrintData) -> Unit,
     onPrintStockReconcile: (String, List<StockReconcileItemData>) -> Unit,
-    onPrintReorderSlip: (List<ReorderPrintItemData>, Long, String) -> Unit
+    onPrintReorderSlip: (List<ReorderPrintItemData>, Long, String) -> Unit,
+    onReceiveStock: (() -> Unit)? = null
 ) {
     var activeSubTab by remember { mutableStateOf(StockHubTab.LEVELS) }
 
@@ -297,6 +298,15 @@ fun StockManagementPane(
                                     shape = ContinuousRoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (onReceiveStock != null) {
+                                    Button(
+                                        onClick = onReceiveStock,
+                                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                                        shape = ContinuousRoundedCornerShape(12.dp)
+                                    ) {
+                                        Text("Receive Stock", maxLines = 1, softWrap = false)
+                                    }
+                                }
                                 OutlinedButton(onClick = { showSummaryModal = true }) {
                                     Icon(Icons.Rounded.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -308,10 +318,10 @@ fun StockManagementPane(
                                     Text("Print Sheet", maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(onClick = {
-                                    val header = "SKU,CutName,UOM,OnHand,SellPrice($currencyCode),CostValue($currencyCode),RetailValue($currencyCode),LowAlert,ReorderQty\n"
+                                    val header = "SKU,CutName,UOM,OnHand,SellPrice($currencyCode),CostValue($currencyCode),RetailValue($currencyCode),LowStockAlert\n"
                                     val rows = filtered.joinToString("\n") { p ->
                                         val r = valMap[p.id]
-                                        "\"${p.sku}\",\"${p.name}\",${p.baseUom},${"%.3f".format(Locale.US, (r?.qtyOnHandMilli ?: 0L) / 1000.0)},${"%.2f".format(Locale.US, p.sellPriceCents / 100.0)},${"%.2f".format(Locale.US, (r?.stockCostValueCents ?: 0L) / 100.0)},${"%.2f".format(Locale.US, (r?.stockRetailValueCents ?: 0L) / 100.0)},${"%.3f".format(Locale.US, p.lowStockBaseQty / 1000.0)},${"%.3f".format(Locale.US, p.reorderBaseQty / 1000.0)}"
+                                        "\"${p.sku}\",\"${p.name}\",${p.baseUom},${"%.3f".format(Locale.US, (r?.qtyOnHandMilli ?: 0L) / 1000.0)},${"%.2f".format(Locale.US, p.sellPriceCents / 100.0)},${"%.2f".format(Locale.US, (r?.stockCostValueCents ?: 0L) / 100.0)},${"%.2f".format(Locale.US, (r?.stockRetailValueCents ?: 0L) / 100.0)},${"%.3f".format(Locale.US, p.lowStockBaseQty / 1000.0)}"
                                     }
                                     StockExportHelper.shareCsvContent(context, "FreshStock_Inventory_Valuation.csv", header + rows)
                                 }) {
@@ -666,7 +676,7 @@ fun StockManagementPane(
             text = {
                 Column(modifier = Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "${prod.sku} • On Hand: ${UomConverter.formatBaseQty(row?.qtyOnHandMilli ?: 0L, prod.baseUom)} • Low Alert: ${UomConverter.formatBaseQty(prod.lowStockBaseQty, prod.baseUom)} • Reorder Level: ${UomConverter.formatBaseQty(prod.reorderBaseQty, prod.baseUom)}",
+                        "${prod.sku} • On Hand: ${UomConverter.formatBaseQty(row?.qtyOnHandMilli ?: 0L, prod.baseUom)} • Low Stock Alert: ${UomConverter.formatBaseQty(prod.lowStockBaseQty, prod.baseUom)}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     if (permissions.canSeeProfitAndCost && row != null) {
@@ -705,19 +715,23 @@ fun StockManagementPane(
     editPriceTarget?.let { prod ->
         var priceText by remember { mutableStateOf("%.2f".format(Locale.US, prod.sellPriceCents / 100.0)) }
         var lowText by remember { mutableStateOf("%.3f".format(Locale.US, prod.lowStockBaseQty / 1000.0)) }
-        var reorderText by remember { mutableStateOf("%.3f".format(Locale.US, prod.reorderBaseQty / 1000.0)) }
         var isActive by remember { mutableStateOf(prod.isActive) }
 
         AlertDialog(
             onDismissRequest = { editPriceTarget = null },
-            title = { Text("Manage Price, Alerts & Status - ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = { Text("Manage Price, Low Alert & Status - ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = priceText, onValueChange = { priceText = it }, label = { Text("Selling Price ($currencyCode/${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = lowText, onValueChange = { lowText = it }, label = { Text("Low Alert (${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = reorderText, onValueChange = { reorderText = it }, label = { Text("Reorder Target (${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
-                    }
+                    OutlinedTextField(
+                        value = lowText,
+                        onValueChange = { lowText = it },
+                        label = { Text("Low Stock Alert (${prod.baseUom})") },
+                        supportingText = { Text("Triggers low-stock alerts and purchase reorder suggestions at or below this level.") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("Active on POS Counter", fontWeight = FontWeight.Medium)
                         Switch(checked = isActive, onCheckedChange = { isActive = it })
@@ -731,8 +745,7 @@ fun StockManagementPane(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         val lowMilli = ((lowText.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
-                        val reorderMilli = ((reorderText.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
-                        onUpdateStockSettings(prod.id, cents, lowMilli, reorderMilli, isActive)
+                        onUpdateStockSettings(prod.id, cents, lowMilli, lowMilli, isActive)
                         editPriceTarget = null
                     }
                 ) { Text("Save Settings") }

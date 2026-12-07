@@ -46,7 +46,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,13 +76,15 @@ import com.freshstock.pos.ui.theme.FreshStockColors
 @Composable
 fun LoginScreen(
     deviceConfig: DeviceConfigEntity?,
-    onLogin: (username: String, password: String) -> UserEntity?
+    onLogin: suspend (username: String, password: String) -> UserEntity?
 ) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var isSigningIn by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
 
     val infiniteTransition = rememberInfiniteTransition(label = "loginCircleAnim")
     val circleRotation by infiniteTransition.animateFloat(
@@ -94,18 +98,23 @@ fun LoginScreen(
     )
 
     fun attemptSignIn() {
+        if (isSigningIn) return
         val cleanUser = username.trim()
         val cleanPass = password.trim()
         if (cleanUser.isBlank() || cleanPass.isBlank()) {
-            errorMsg = "Enter both username and password."
+            errorMsg = "Enter both username and password or OTP."
             return
         }
-        val matched = onLogin(cleanUser, cleanPass)
-        if (matched == null) {
-            errorMsg = "Invalid username or password."
-            password = ""
-        } else {
-            errorMsg = null
+        scope.launch {
+            isSigningIn = true
+            val matched = onLogin(cleanUser, cleanPass)
+            isSigningIn = false
+            if (matched == null) {
+                errorMsg = "Invalid username, password, or expired OTP."
+                password = ""
+            } else {
+                errorMsg = null
+            }
         }
     }
 
@@ -259,7 +268,7 @@ fun LoginScreen(
                                 )
                             }
                             Text(
-                                text = "Sign in with your assigned POS username or recovery email.",
+                                text = "Sign in with your POS password, temporary OTP, or recovery email.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FreshStockColors.TextSecondary
                             )
@@ -337,13 +346,18 @@ fun LoginScreen(
 
                             Button(
                                 onClick = ::attemptSignIn,
+                                enabled = !isSigningIn,
                                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                                 shape = ContinuousRoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(52.dp)
                             ) {
-                                Text("Login", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (isSigningIn) "Verifying..." else "Login",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

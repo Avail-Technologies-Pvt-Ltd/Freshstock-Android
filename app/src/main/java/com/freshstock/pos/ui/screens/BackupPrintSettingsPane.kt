@@ -3,11 +3,14 @@ package com.freshstock.pos.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -41,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
@@ -389,14 +393,16 @@ private fun PrinterProfileDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PortalConfigSection(
     deviceConfig: DeviceConfigEntity?,
     subscriptionSnapshot: SubscriptionSnapshot,
+    syncIntervalMinutes: Int,
+    onUpdateSyncIntervalMinutes: (Int) -> Unit,
     onPairPortal: (portalUrl: String, pairingCode: String) -> Unit,
     onSyncNow: () -> Unit,
-    onPingSubscription: () -> Unit,
-    onRedeemSubscriptionKey: (keyCode: String) -> Unit
+    onPingSubscription: () -> Unit
 ) {
     var portalUrl by remember(deviceConfig) {
         mutableStateOf(
@@ -405,7 +411,7 @@ fun PortalConfigSection(
         )
     }
     var pairingCode by remember { mutableStateOf("PAIR01") }
-    var licenseKeyInput by remember { mutableStateOf("") }
+    var customSyncMinText by remember(syncIntervalMinutes) { mutableStateOf(syncIntervalMinutes.toString()) }
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US) }
     val dayFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     val scrollState = rememberScrollState()
@@ -507,7 +513,7 @@ fun PortalConfigSection(
                         )
                         if (subscriptionSnapshot.status == SubscriptionStatus.READ_ONLY) {
                             Text(
-                                "POS writes (checkout, intake, adjustments) are locked until you ping Portal for a renewed date or redeem a token key below.",
+                                "POS writes (checkout, intake, adjustments) are locked until the tablet syncs with the Portal and grabs your renewed subscription token.",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = FreshStockColors.ErrorRed
@@ -516,26 +522,18 @@ fun PortalConfigSection(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = licenseKeyInput,
-                        onValueChange = { licenseKeyInput = it.uppercase() },
-                        label = { Text("Subscription Key (e.g. FS-XXXX-XXXX-XXXX)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Subscription tokens (e.g. MONALISA, GREENPAPER) generated on the Portal are grabbed automatically during sync. No manual typing required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FreshStockColors.TextSecondary
                     )
                     Button(
-                        enabled = licenseKeyInput.isNotBlank(),
+                        onClick = onPingSubscription,
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                        onClick = {
-                            onRedeemSubscriptionKey(licenseKeyInput)
-                            licenseKeyInput = ""
-                        }
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Activate Key")
-                    }
-                    OutlinedButton(onClick = onPingSubscription) {
-                        Text("Ping Portal")
+                        Text("Sync & Grab Subscription from Portal")
                     }
                 }
 
@@ -584,6 +582,50 @@ fun PortalConfigSection(
                     onClick = { onPairPortal(portalUrl, pairingCode) }
                 ) {
                     Text("Pair Tablet")
+                }
+            }
+
+            HorizontalDivider(color = FreshStockColors.BorderLight)
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Auto-Sync Interval: Every $syncIntervalMinutes minute(s)",
+                    fontWeight = FontWeight.Bold,
+                    color = FreshStockColors.NavyDark
+                )
+                Text(
+                    "Runs automatically in the background without waiting for manual clicks (WorkManager minimum offline wake-up is 15m; open app syncs every $syncIntervalMinutes min).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FreshStockColors.TextSecondary
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 5, 10, 15, 30, 60).forEach { mins ->
+                        FilterChip(
+                            selected = syncIntervalMinutes == mins,
+                            onClick = { onUpdateSyncIntervalMinutes(mins) },
+                            label = { Text("${mins}m") }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customSyncMinText,
+                        onValueChange = { customSyncMinText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Custom Interval (Minutes)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = (customSyncMinText.toIntOrNull() ?: 0) in 1..1440,
+                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                        onClick = {
+                            val mins = customSyncMinText.toIntOrNull()?.coerceIn(1, 1440) ?: return@Button
+                            onUpdateSyncIntervalMinutes(mins)
+                        }
+                    ) {
+                        Text("Apply")
+                    }
                 }
             }
 

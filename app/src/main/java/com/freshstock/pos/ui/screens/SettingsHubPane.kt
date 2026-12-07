@@ -1,7 +1,10 @@
 package com.freshstock.pos.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -9,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,7 +22,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
@@ -45,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -94,6 +104,8 @@ fun SettingsHubPane(
         taxNumber: String,
         receiptFooter: String
     ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onPickCompanyLogo: () -> Unit = {},
+    onClearCompanyLogo: () -> Unit = {},
     onSetDefaultCurrency: (code: String) -> Unit,
     onSaveCurrency: (code: String, name: String, symbol: String, ratePerUsd: Double, isActive: Boolean) -> Unit,
     onSaveMassUnit: (code: String, label: String, gramsPerUnit: Double, isDefaultPos: Boolean, isActive: Boolean) -> Unit,
@@ -111,8 +123,7 @@ fun SettingsHubPane(
     onFlushPrintQueue: () -> Unit,
     onPairPortal: (portalUrl: String, pairingCode: String) -> Unit,
     onSyncNow: () -> Unit,
-    onPingSubscription: () -> Unit,
-    onRedeemSubscriptionKey: (keyCode: String) -> Unit
+    onPingSubscription: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(SettingsTab.COMPANY) }
 
@@ -153,7 +164,9 @@ fun SettingsHubPane(
         when (activeTab) {
             SettingsTab.COMPANY -> CompanyDetailsSection(
                 deviceConfig = deviceConfig,
-                onSaveCompanyDetails = onSaveCompanyDetails
+                onSaveCompanyDetails = onSaveCompanyDetails,
+                onPickCompanyLogo = onPickCompanyLogo,
+                onClearCompanyLogo = onClearCompanyLogo
             )
             SettingsTab.PREFERENCES -> PreferencesSettingsSection(
                 preferences = appPreferences,
@@ -184,10 +197,13 @@ fun SettingsHubPane(
             SettingsTab.PORTAL -> PortalConfigSection(
                 deviceConfig = deviceConfig,
                 subscriptionSnapshot = subscriptionSnapshot,
+                syncIntervalMinutes = appPreferences.syncIntervalMinutes,
+                onUpdateSyncIntervalMinutes = { mins ->
+                    onSavePreferences(appPreferences.copy(syncIntervalMinutes = mins.coerceIn(1, 1440)))
+                },
                 onPairPortal = onPairPortal,
                 onSyncNow = onSyncNow,
-                onPingSubscription = onPingSubscription,
-                onRedeemSubscriptionKey = onRedeemSubscriptionKey
+                onPingSubscription = onPingSubscription
             )
             SettingsTab.LOCAL_BACKUP -> LocalBackupPane(
                 backups = backups,
@@ -215,7 +231,9 @@ private fun CompanyDetailsSection(
         phone: String,
         taxNumber: String,
         receiptFooter: String
-    ) -> Unit
+    ) -> Unit,
+    onPickCompanyLogo: () -> Unit,
+    onClearCompanyLogo: () -> Unit
 ) {
     var companyName by remember(deviceConfig) { mutableStateOf(deviceConfig?.companyName ?: "") }
     var branchName by remember(deviceConfig) { mutableStateOf(deviceConfig?.branchName ?: "") }
@@ -224,6 +242,10 @@ private fun CompanyDetailsSection(
     var phone by remember(deviceConfig) { mutableStateOf(deviceConfig?.phone ?: "") }
     var taxNumber by remember(deviceConfig) { mutableStateOf(deviceConfig?.taxNumber ?: "") }
     var receiptFooter by remember(deviceConfig) { mutableStateOf(deviceConfig?.receiptFooter ?: "Thank you for your business!") }
+    val logoBitmap = remember(deviceConfig?.logoPath) {
+        val path = deviceConfig?.logoPath.orEmpty()
+        if (path.isBlank()) null else runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+    }
     val scrollState = rememberScrollState()
 
     Card(
@@ -330,6 +352,80 @@ private fun CompanyDetailsSection(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            Surface(
+                color = FreshStockColors.SurfaceMuted,
+                shape = ContinuousRoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = Color.White,
+                        shape = ContinuousRoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                        modifier = Modifier.size(84.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                            if (logoBitmap != null) {
+                                Image(
+                                    bitmap = logoBitmap,
+                                    contentDescription = "Company Logo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    tint = FreshStockColors.TextSecondary,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Receipt Company Logo",
+                            fontWeight = FontWeight.Bold,
+                            color = FreshStockColors.NavyDark
+                        )
+                        Text(
+                            if (logoBitmap != null) {
+                                "Uploaded logo prints at the top of every thermal receipt above company details."
+                            } else {
+                                "No logo uploaded. Receipts will leave the logo section blank."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FreshStockColors.TextSecondary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onPickCompanyLogo,
+                                colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark)
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null)
+                                Text(
+                                    if (logoBitmap != null) "Change Logo" else "Upload Logo",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                            if (logoBitmap != null) {
+                                OutlinedButton(onClick = onClearCompanyLogo) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = null)
+                                    Text("Remove Logo", maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 4.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Surface(
                 color = FreshStockColors.SurfaceMuted,
@@ -521,6 +617,121 @@ private fun PreferencesSettingsSection(
                                     onClick = { onSavePreferences(preferences.copy(expiryWarningDays = days)) },
                                     label = { Text("$days Days") }
                                 )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
+                    // Auto-Sync Interval (Minutes)
+                    var customSyncMinText by remember(preferences.syncIntervalMinutes) {
+                        mutableStateOf(preferences.syncIntervalMinutes.toString())
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Portal Auto-Sync Interval: Every ${preferences.syncIntervalMinutes} minute(s)",
+                            fontWeight = FontWeight.SemiBold,
+                            color = FreshStockColors.NavyDark
+                        )
+                        Text(
+                            "Automatically syncs sales, expenses, stock alerts, subscription tokens, and catalog updates without waiting for a manual tap.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FreshStockColors.TextSecondary
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 2, 5, 10, 15, 30, 60).forEach { mins ->
+                                FilterChip(
+                                    selected = preferences.syncIntervalMinutes == mins,
+                                    onClick = { onSavePreferences(preferences.copy(syncIntervalMinutes = mins)) },
+                                    label = { Text("${mins}m") }
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = customSyncMinText,
+                                onValueChange = { customSyncMinText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Custom Interval (Minutes)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                enabled = (customSyncMinText.toIntOrNull() ?: 0) in 1..1440,
+                                colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                                onClick = {
+                                    val mins = customSyncMinText.toIntOrNull()?.coerceIn(1, 1440) ?: return@Button
+                                    onSavePreferences(preferences.copy(syncIntervalMinutes = mins))
+                                }
+                            ) {
+                                Text("Apply")
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
+                    // Inactivity Session Lock Timeout
+                    var customTimeoutMinText by remember(preferences.inactivityTimeoutMinutes) {
+                        mutableStateOf(preferences.inactivityTimeoutMinutes.toString())
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.LockClock, contentDescription = null, tint = FreshStockColors.NavyDark)
+                            Column {
+                                val lockSummary = if (preferences.inactivityTimeoutMinutes == 0) {
+                                    "Until Logout or Device Power-Off"
+                                } else {
+                                    "After ${preferences.inactivityTimeoutMinutes} minute(s) of inactivity"
+                                }
+                                Text(
+                                    "Auto-Lock / Inactivity Timeout: $lockSummary",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FreshStockColors.NavyDark
+                                )
+                                Text(
+                                    "Users remain logged in across app exits until this inactivity time elapses, Logout is tapped, or the device restarts.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = FreshStockColors.TextSecondary
+                                )
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                0 to "Never (Logout/Reboot only)",
+                                5 to "5m",
+                                15 to "15m",
+                                30 to "30m",
+                                60 to "60m",
+                                120 to "120m"
+                            ).forEach { (mins, label) ->
+                                FilterChip(
+                                    selected = preferences.inactivityTimeoutMinutes == mins,
+                                    onClick = { onSavePreferences(preferences.copy(inactivityTimeoutMinutes = mins)) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = customTimeoutMinText,
+                                onValueChange = { customTimeoutMinText = it.filter { ch -> ch.isDigit() } },
+                                label = { Text("Custom Inactivity Minutes (0 = Never)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                enabled = (customTimeoutMinText.toIntOrNull() ?: -1) in 0..1440,
+                                colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                                onClick = {
+                                    val mins = customTimeoutMinText.toIntOrNull()?.coerceIn(0, 1440) ?: return@Button
+                                    onSavePreferences(preferences.copy(inactivityTimeoutMinutes = mins))
+                                }
+                            ) {
+                                Text("Apply")
                             }
                         }
                     }

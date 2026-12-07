@@ -202,5 +202,13 @@ class FifoInventoryEngineTest {
                 reorderTargetMilli = 25_000L
             )
         )
+        // Low-alert-only mode: target doubles lowAlertMilli (10kg * 2 - 4kg = 16kg)
+        assertEquals(
+            16_000L,
+            ReorderCalculator.recommendedOrderBaseQty(
+                onHandMilli = 4_000L,
+                lowAlertMilli = 10_000L
+            )
+        )
     }
 }

@@ -157,10 +157,13 @@ fun FreshStockTabletShell(
     onSwitchUserCredentials: (String, String) -> Boolean,
     onLogout: () -> Unit,
     onUpdateOwnProfile: (String, String, String) -> Unit,
-    onSaveUserAccount: (String?, String, String, UserRole, String, Boolean) -> Unit,
+    onSaveUserAccount: (String?, String, String, UserRole, String, Boolean, Boolean) -> Unit,
+    onToggleUserPortalSync: (String, Boolean) -> Unit,
     onResetUserPassword: (String, String) -> Unit,
     onSavePreferences: (AppPreferences) -> Unit,
     onSaveCompanyDetails: (String, String, String, String, String, String, String) -> Unit,
+    onPickCompanyLogo: () -> Unit = {},
+    onClearCompanyLogo: () -> Unit = {},
     onSetDefaultCurrency: (String) -> Unit,
     onCheckout: (List<UiCartItem>, String, String, Double, Long?, Long, () -> Unit) -> Unit,
     onSaveProduct: (String?, String, String, String?, String?, String?, String, String, Int) -> Unit,
@@ -169,12 +172,12 @@ fun FreshStockTabletShell(
     onAdjustStock: (String, Long, Long, String) -> Unit,
     onMarkBatchExpired: (String) -> Unit,
     onPostInvoice: (String?, String?, String, List<SupplierInvoiceLineDraft>, String, Long, String, String, Long) -> Unit,
-    onAddFollowUpPayment: (String, Long, String, String) -> Unit,
+    onAddFollowUpPayment: (String, Long, String, String, Long) -> Unit,
     onAddSupplier: (String, String, String) -> Unit,
     onRecordSpoilage: (String, Long, String) -> Unit,
     onUpdateStockSettings: (String, Long, Long, Long, Boolean) -> Unit,
-    onSaveExpense: (String?, String, String, String, Long, Long, String, String, Long, String, Boolean, String, Int, Boolean) -> Unit,
-    onAddExpensePayment: (String, Long, String, String) -> Unit,
+    onSaveExpense: (String?, String, String, String, Long, Long, String, String, Long, String, Boolean, String, Int, Boolean, Long) -> Unit,
+    onAddExpensePayment: (String, Long, String, String, Long) -> Unit,
     onUpdateExpenseRecurrence: (String, Boolean, String, Int, Boolean, String) -> Unit,
     onSaveExpenseCategory: (String?, String, String) -> Unit,
     onDeleteExpenseCategory: (String) -> Unit,
@@ -220,11 +223,11 @@ fun FreshStockTabletShell(
     onPairPortal: (String, String) -> Unit,
     onSyncNow: () -> Unit,
     onPingSubscription: () -> Unit,
-    onRedeemSubscriptionKey: (String) -> Unit,
     onDismissStatus: () -> Unit
 ) {
     val permissions = state.permissions
     var isSidebarExpanded by remember { mutableStateOf(true) }
+    var openReceiveInvoiceModalRequest by remember { mutableStateOf(false) }
     var activeTab by remember(state.activeUser?.id, state.activeRole) {
         mutableStateOf(
             if (state.activeRole == UserRole.TELLER) TabletTab.POS else TabletTab.DASHBOARD
@@ -587,7 +590,15 @@ fun FreshStockTabletShell(
                                 onSaveProduct = onSaveProduct,
                                 onSaveCategory = onSaveCategory,
                                 onDeleteCategory = onDeleteCategory,
-                                onPrintProductLabel = onPrintProductLabel
+                                onPrintProductLabel = onPrintProductLabel,
+                                onReceiveStock = if (permissions.canAccessSupplierIntake) {
+                                    {
+                                        openReceiveInvoiceModalRequest = true
+                                        activeTab = TabletTab.INVOICES
+                                    }
+                                } else {
+                                    null
+                                }
                             )
                             TabletTab.STOCK -> StockManagementPane(
                                 permissions = permissions,
@@ -622,7 +633,15 @@ fun FreshStockTabletShell(
                                 onCancelTransfer = onCancelTransfer,
                                 onPrintStockSummary = onPrintStockSummary,
                                 onPrintStockReconcile = onPrintStockReconcile,
-                                onPrintReorderSlip = onPrintReorderSlip
+                                onPrintReorderSlip = onPrintReorderSlip,
+                                onReceiveStock = if (permissions.canAccessSupplierIntake) {
+                                    {
+                                        openReceiveInvoiceModalRequest = true
+                                        activeTab = TabletTab.INVOICES
+                                    }
+                                } else {
+                                    null
+                                }
                             )
                             TabletTab.BATCHES -> BatchesManagementPane(
                                 permissions = permissions,
@@ -653,7 +672,9 @@ fun FreshStockTabletShell(
                                 onPostInvoice = onPostInvoice,
                                 onAddFollowUpPayment = onAddFollowUpPayment,
                                 onAddSupplier = onAddSupplier,
-                                onRecordSpoilage = onRecordSpoilage
+                                onRecordSpoilage = onRecordSpoilage,
+                                openReceiveModalSignal = openReceiveInvoiceModalRequest,
+                                onConsumeReceiveModalSignal = { openReceiveInvoiceModalRequest = false }
                             )
                             TabletTab.EXPENSES -> ExpensesPane(
                                 expenseCategories = state.expenseCategories,
@@ -720,6 +741,8 @@ fun FreshStockTabletShell(
                                 pairedBtDevices = state.pairedBtDevices,
                                 onSavePreferences = onSavePreferences,
                                 onSaveCompanyDetails = onSaveCompanyDetails,
+                                onPickCompanyLogo = onPickCompanyLogo,
+                                onClearCompanyLogo = onClearCompanyLogo,
                                 onSetDefaultCurrency = onSetDefaultCurrency,
                                 onSaveCurrency = onSaveCurrency,
                                 onSaveMassUnit = onSaveMassUnit,
@@ -737,17 +760,18 @@ fun FreshStockTabletShell(
                                 onFlushPrintQueue = onFlushPrintQueue,
                                 onPairPortal = onPairPortal,
                                 onSyncNow = onSyncNow,
-                                onPingSubscription = onPingSubscription,
-                                onRedeemSubscriptionKey = onRedeemSubscriptionKey
+                                onPingSubscription = onPingSubscription
                             )
                             TabletTab.PROFILE -> ProfileUsersPane(
                                 activeUser = state.activeUser,
                                 activeRole = state.activeRole,
                                 permissions = permissions,
+                                canManagePortalSync = state.canManageAccountPortalSync,
                                 allUsers = state.users,
                                 onUpdateOwnProfile = onUpdateOwnProfile,
                                 onOpenAccountSwitch = { showSwitchDialog = true },
                                 onSaveUserAccount = onSaveUserAccount,
+                                onToggleUserPortalSync = onToggleUserPortalSync,
                                 onResetUserPassword = onResetUserPassword
                             )
                         }

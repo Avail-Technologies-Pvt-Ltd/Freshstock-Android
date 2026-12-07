@@ -3,11 +3,18 @@ package com.freshstock.pos.ui
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import com.freshstock.pos.backup.LocalBackupManager
 import com.freshstock.pos.backup.LocalBackupWorker
 import com.freshstock.pos.data.local.dao.CashierPerformanceRow
@@ -60,6 +67,7 @@ import com.freshstock.pos.domain.repository.IncomingTransferLineDraft
 import com.freshstock.pos.domain.repository.PaymentDraft
 import com.freshstock.pos.domain.repository.PosCartLineDraft
 import com.freshstock.pos.domain.repository.PosRepository
+import com.freshstock.pos.domain.security.PortalPasswordHasher
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
 import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
@@ -88,6 +96,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -285,11 +295,45 @@ data class PosUiState(
     val permissions: RolePermissions
         get() = RolePermissions.forRole(activeRole)
 
+    val canManageAccountPortalSync: Boolean
+        get() = canManageAccountPortalSync(activeUser, deviceConfig, users)
+
     val subscriptionSnapshot: SubscriptionSnapshot
         get() = SubscriptionPolicy.evaluate(
             subscriptionEndsAtMs = deviceConfig?.subscriptionEndsAt ?: 0L,
             gracePeriodDays = deviceConfig?.gracePeriodDays ?: SubscriptionPolicy.DEFAULT_GRACE_DAYS
         )
+}
+
+fun isOtpCredentialValid(
+    user: UserEntity,
+    rawSecret: String,
+    nowMs: Long = System.currentTimeMillis()
+): Boolean {
+    val clean = rawSecret.trim()
+    if (clean.isBlank()) return false
+    if (!user.isActive || !user.mustChangePassword || user.otpCode.isBlank()) return false
+    if (user.otpCode != clean) return false
+    return user.otpExpiresAt == 0L || user.otpExpiresAt > nowMs
+}
+
+fun canManageAccountPortalSync(
+    activeUser: UserEntity?,
+    deviceConfig: DeviceConfigEntity?,
+    allUsers: List<UserEntity>
+): Boolean {
+    if (activeUser == null) return false
+    if (activeUser.id == PosViewModel.RECOVERY_USER_ID ||
+        activeUser.username.equals(PosViewModel.RECOVERY_EMAIL, ignoreCase = true) ||
+        activeUser.username.equals(PosViewModel.LEGACY_RECOVERY_EMAIL, ignoreCase = true)
+    ) {
+        return false
+    }
+    if (activeUser.isTenantCreator) return true
+    if (allUsers.any { it.isTenantCreator }) return false
+    return UserRole.fromRaw(activeUser.role) == UserRole.OWNER &&
+        !deviceConfig?.ownerEmail.isNullOrBlank() &&
+        activeUser.username.equals(deviceConfig?.ownerEmail?.trim(), ignoreCase = true)
 }
 
 @HiltViewModel
@@ -317,10 +361,14 @@ class PosViewModel @Inject constructor(
     )
     val uiState: StateFlow<PosUiState> = _uiState.asStateFlow()
 
+    private var autoSyncJob: Job? = null
+    private var inactivityJob: Job? = null
+
     init {
         viewModelScope.launch {
             val existingCfg = reportsDao.getDeviceConfig()
             val needsSetup = existingCfg == null
+            var restoredUser: UserEntity? = null
             if (existingCfg != null) {
                 if (existingCfg.subscriptionEndsAt <= 0L) {
                     val now = System.currentTimeMillis()
@@ -336,12 +384,36 @@ class PosViewModel @Inject constructor(
                 ensureDefaultPortalUrl()
                 ensureDefaultCurrenciesAndMassUnits()
                 posRepository.processDueRecurringExpenses("user-sysadmin-1")
-                SummarySyncWorker.schedulePeriodic(context)
+                val prefs = _uiState.value.appPreferences
+                val syncMins = prefs.syncIntervalMinutes
+                SummarySyncWorker.schedulePeriodic(context, syncMins)
+                startAutoSyncLoop(syncMins)
+                val validUserId = appPreferencesStore.loadValidSessionUserId(prefs.inactivityTimeoutMinutes)
+                if (!validUserId.isNullOrBlank()) {
+                    val found = catalogDao.getUserById(validUserId)
+                    if (found != null && found.isActive) {
+                        restoredUser = found
+                        appPreferencesStore.touchSessionActivity()
+                        startInactivityWatcher(prefs.inactivityTimeoutMinutes)
+                    } else {
+                        appPreferencesStore.clearActiveSession()
+                    }
+                }
+                if (existingCfg.deviceToken.isNotBlank() && existingCfg.apiBaseUrl.isNotBlank()) {
+                    viewModelScope.launch { runCatching { syncClient.pingSubscription() } }
+                }
             }
             LocalBackupWorker.syncSchedule(context, _uiState.value.appPreferences.autoBackupDaily)
             observeDatabaseFlows()
             refreshAll()
-            _uiState.update { it.copy(isInitializing = false, needsInitialSetup = needsSetup) }
+            _uiState.update {
+                it.copy(
+                    isInitializing = false,
+                    needsInitialSetup = needsSetup,
+                    activeUser = restoredUser ?: it.activeUser,
+                    isAuthenticated = restoredUser != null || it.isAuthenticated
+                )
+            }
         }
     }
 
@@ -349,7 +421,7 @@ class PosViewModel @Inject constructor(
         if (!_uiState.value.subscriptionSnapshot.isReadOnly) return true
         _uiState.update {
             it.copy(
-                statusMessage = "Read-Only Mode: subscription and 1-month grace period expired. Sync or redeem a subscription key in Settings -> Config -> Portal."
+                statusMessage = "Read-Only Mode: subscription and 1-month grace period expired. Sync with Portal in Settings -> Config -> Portal to grab your renewed subscription."
             )
         }
         return false
@@ -391,6 +463,9 @@ class PosViewModel @Inject constructor(
 
             val regResult = syncClient.registerPosTenant(portalUrl, request)
             val finalCfg = reportsDao.getDeviceConfig()!!
+            val hashedOwnerPass = withContext(Dispatchers.Default) {
+                PortalPasswordHasher.hash(request.password.trim())
+            }
             val ownerUser = UserEntity(
                 id = "user-owner-${UUID.randomUUID().toString().take(8)}",
                 companyId = finalCfg.companyId,
@@ -398,14 +473,18 @@ class PosViewModel @Inject constructor(
                 username = cleanUser,
                 fullName = request.ownerName.trim(),
                 role = UserRole.OWNER.name,
-                pinHash = request.password.trim(),
+                pinHash = hashedOwnerPass,
                 isActive = true,
-                updatedAt = now
+                updatedAt = now,
+                syncToPortal = true,
+                isTenantCreator = true
             )
             catalogDao.upsertUser(ownerUser)
             ensureRecoveryAccount()
             ensureDefaultCurrenciesAndMassUnits()
-            SummarySyncWorker.schedulePeriodic(context)
+            val syncMins = _uiState.value.appPreferences.syncIntervalMinutes
+            SummarySyncWorker.schedulePeriodic(context, syncMins)
+            startAutoSyncLoop(syncMins)
 
             val setupNote = if (regResult.isSuccess) {
                 "Workspace '${finalCfg.companyName}' provisioned on Portal! 30-day starter subscription active."
@@ -415,6 +494,8 @@ class PosViewModel @Inject constructor(
 
             refreshAll()
             val allUsers = catalogDao.getAllUsersOnce()
+            appPreferencesStore.saveActiveSession(ownerUser.id)
+            startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
             _uiState.update {
                 it.copy(
                     isBusy = false,
@@ -446,7 +527,9 @@ class PosViewModel @Inject constructor(
             ensureDefaultSystemRoles()
             ensureRecoveryAccount()
             ensureDefaultCurrenciesAndMassUnits()
-            SummarySyncWorker.schedulePeriodic(context)
+            val syncMins = _uiState.value.appPreferences.syncIntervalMinutes
+            SummarySyncWorker.schedulePeriodic(context, syncMins)
+            startAutoSyncLoop(syncMins)
             refreshAll()
             _uiState.update {
                 it.copy(
@@ -736,12 +819,22 @@ class PosViewModel @Inject constructor(
         if (cleanUser.isBlank() || cleanPass.isBlank()) return null
 
         // Built-in recovery account always available even if database users were locked/modified
-        if (cleanUser.equals(RECOVERY_EMAIL, ignoreCase = true) && cleanPass == RECOVERY_PASSWORD) {
+        if ((cleanUser.equals(RECOVERY_EMAIL, ignoreCase = true) ||
+                cleanUser.equals(LEGACY_RECOVERY_EMAIL, ignoreCase = true)) &&
+            cleanPass == RECOVERY_PASSWORD
+        ) {
             val cfg = _uiState.value.deviceConfig
             val existingRecovery = _uiState.value.users.firstOrNull {
                 it.id == RECOVERY_USER_ID || it.username.equals(RECOVERY_EMAIL, ignoreCase = true)
             }
-            val recoveryUser = existingRecovery?.copy(isActive = true, role = UserRole.SYSTEM_ADMIN.name, pinHash = RECOVERY_PASSWORD)
+            val recoveryUser = existingRecovery?.copy(
+                username = RECOVERY_EMAIL,
+                isActive = true,
+                role = UserRole.SYSTEM_ADMIN.name,
+                pinHash = RECOVERY_PASSWORD,
+                syncToPortal = false,
+                isTenantCreator = false
+            )
                 ?: UserEntity(
                     id = RECOVERY_USER_ID,
                     companyId = cfg?.companyId ?: "comp-default",
@@ -751,9 +844,13 @@ class PosViewModel @Inject constructor(
                     role = UserRole.SYSTEM_ADMIN.name,
                     pinHash = RECOVERY_PASSWORD,
                     isActive = true,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    syncToPortal = false,
+                    isTenantCreator = false
                 )
             viewModelScope.launch { ensureRecoveryAccount() }
+            appPreferencesStore.saveActiveSession(recoveryUser.id)
+            startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
             _uiState.update {
                 it.copy(
                     activeUser = recoveryUser,
@@ -767,29 +864,163 @@ class PosViewModel @Inject constructor(
         val match = _uiState.value.users.firstOrNull {
             it.isActive &&
                 it.username.equals(cleanUser, ignoreCase = true) &&
-                it.pinHash == cleanPass
+                (PortalPasswordHasher.verify(cleanPass, it.pinHash) || isOtpCredentialValid(it, cleanPass))
         }
         if (match != null) {
+            if (!match.mustChangePassword && !PortalPasswordHasher.isDjangoHash(match.pinHash)) {
+                viewModelScope.launch {
+                    val upgradedHash = withContext(Dispatchers.Default) {
+                        PortalPasswordHasher.hash(cleanPass)
+                    }
+                    catalogDao.upsertUser(match.copy(pinHash = upgradedHash, updatedAt = System.currentTimeMillis()))
+                }
+            }
+            val statusMsg = if (match.mustChangePassword) {
+                "Signed in with temporary OTP. Please create a new password."
+            } else {
+                "Signed in as ${match.fullName}"
+            }
+            appPreferencesStore.saveActiveSession(match.id)
+            startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
             _uiState.update {
                 it.copy(
                     activeUser = match,
                     isAuthenticated = true,
-                    statusMessage = "Signed in as ${match.fullName}"
+                    statusMessage = statusMsg
                 )
             }
         }
         return match
     }
 
+    suspend fun authenticateWithPortalOtpFallback(username: String, password: String): UserEntity? {
+        authenticateWithCredentials(username, password)?.let { return it }
+        val cleanUser = username.trim().lowercase()
+        val cleanPass = password.trim()
+        if (cleanUser.isBlank() || cleanPass.isBlank()) return null
+
+        val remote = syncClient.verifyPortalOtp(cleanUser, cleanPass).getOrNull() ?: return null
+        val allUsers = catalogDao.getAllUsersOnce()
+        val existing = allUsers.firstOrNull {
+            it.id == remote.id || it.username.equals(cleanUser, ignoreCase = true)
+        }
+        val merged = existing?.copy(
+            isActive = true,
+            mustChangePassword = true,
+            otpCode = cleanPass,
+            otpExpiresAt = remote.otpExpiresAt,
+            updatedAt = System.currentTimeMillis()
+        ) ?: remote.copy(
+            mustChangePassword = true,
+            otpCode = cleanPass
+        )
+        catalogDao.upsertUser(merged)
+        val updatedList = catalogDao.getAllUsersOnce()
+        appPreferencesStore.saveActiveSession(merged.id)
+        startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
+        _uiState.update {
+            it.copy(
+                users = updatedList,
+                activeUser = merged,
+                isAuthenticated = true,
+                statusMessage = "OTP verified for ${merged.fullName}. Please create a new password."
+            )
+        }
+        return merged
+    }
+
+    fun completeMandatoryPasswordReset(newPassword: String) {
+        val current = _uiState.value.activeUser ?: return
+        val cleanPass = newPassword.trim()
+        if (cleanPass.length < 4) {
+            _uiState.update { it.copy(statusMessage = "New password must be at least 4 characters.") }
+            return
+        }
+        viewModelScope.launch {
+            val hashed = withContext(Dispatchers.Default) {
+                PortalPasswordHasher.hash(cleanPass)
+            }
+            val updated = current.copy(
+                pinHash = hashed,
+                mustChangePassword = false,
+                otpCode = "",
+                otpExpiresAt = 0L,
+                updatedAt = System.currentTimeMillis()
+            )
+            catalogDao.upsertUser(updated)
+            val updatedList = catalogDao.getAllUsersOnce()
+            val cfg = reportsDao.getDeviceConfig()
+            val syncedRemote = if (cfg != null && cfg.deviceToken.isNotBlank() && cfg.apiBaseUrl.isNotBlank()) {
+                syncClient.completeOtpPasswordReset(updated.id, updated.username, hashed).isSuccess
+            } else {
+                false
+            }
+            _uiState.update {
+                it.copy(
+                    users = updatedList,
+                    activeUser = updated,
+                    statusMessage = if (syncedRemote) {
+                        "New password saved and synced to Portal."
+                    } else {
+                        "New password saved locally."
+                    }
+                )
+            }
+        }
+    }
+
     fun switchUserWithCredentials(username: String, password: String): Boolean =
         authenticateWithCredentials(username, password) != null
 
     fun logout() {
+        performLogout(null)
+    }
+
+    private fun performLogout(reason: String?) {
+        inactivityJob?.cancel()
+        appPreferencesStore.clearActiveSession()
         _uiState.update {
             it.copy(
                 isAuthenticated = false,
-                activeUser = null
+                activeUser = null,
+                statusMessage = reason ?: it.statusMessage
             )
+        }
+    }
+
+    fun recordUserActivity() {
+        if (!_uiState.value.isAuthenticated) return
+        appPreferencesStore.touchSessionActivity()
+    }
+
+    fun checkInactivityOnResume() {
+        if (!_uiState.value.isAuthenticated) return
+        val timeoutMinutes = _uiState.value.appPreferences.inactivityTimeoutMinutes
+        val validUserId = appPreferencesStore.loadValidSessionUserId(timeoutMinutes)
+        if (validUserId == null) {
+            performLogout("Session locked after inactivity timeout or device restart.")
+        } else {
+            appPreferencesStore.touchSessionActivity()
+            startInactivityWatcher(timeoutMinutes)
+        }
+    }
+
+    private fun startInactivityWatcher(timeoutMinutes: Int) {
+        inactivityJob?.cancel()
+        val safeMinutes = timeoutMinutes.coerceIn(0, 1440)
+        if (safeMinutes <= 0) return
+        val timeoutMs = safeMinutes * 60_000L
+        inactivityJob = viewModelScope.launch {
+            val pollMs = minOf(15_000L, timeoutMs)
+            while (isActive) {
+                delay(pollMs)
+                if (!_uiState.value.isAuthenticated) break
+                val lastActivity = appPreferencesStore.getLastActivityMs()
+                if (lastActivity > 0L && System.currentTimeMillis() - lastActivity >= timeoutMs) {
+                    performLogout("Session locked after $safeMinutes min of inactivity.")
+                    break
+                }
+            }
         }
     }
 
@@ -799,8 +1030,12 @@ class PosViewModel @Inject constructor(
         val cleanUser = username.trim().lowercase()
         val cleanName = fullName.trim()
         val cleanPass = newPassword.trim()
-        if (cleanUser.isBlank() || cleanName.isBlank() || cleanPass.length < 4) {
-            _uiState.update { it.copy(statusMessage = "Username, full name, and a 4+ character password are required.") }
+        if (cleanUser.isBlank() || cleanName.isBlank()) {
+            _uiState.update { it.copy(statusMessage = "Username and full name are required.") }
+            return
+        }
+        if (cleanPass.isNotEmpty() && cleanPass.length < 4) {
+            _uiState.update { it.copy(statusMessage = "New password must be at least 4 characters.") }
             return
         }
         val duplicateUsername = _uiState.value.users.any {
@@ -811,13 +1046,21 @@ class PosViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
+            val nextHash = if (cleanPass.isNotEmpty()) {
+                withContext(Dispatchers.Default) { PortalPasswordHasher.hash(cleanPass) }
+            } else {
+                current.pinHash
+            }
             val updated = current.copy(
                 username = cleanUser,
                 fullName = cleanName,
-                pinHash = cleanPass,
+                pinHash = nextHash,
                 updatedAt = System.currentTimeMillis()
             )
             catalogDao.upsertUser(updated)
+            if (updated.syncToPortal) {
+                runCatching { syncClient.pushSyncedStaff() }
+            }
             _uiState.update { it.copy(activeUser = updated, statusMessage = "Profile updated for $cleanName.") }
         }
     }
@@ -828,15 +1071,20 @@ class PosViewModel @Inject constructor(
         fullName: String,
         role: UserRole,
         password: String,
-        isActive: Boolean
+        isActive: Boolean,
+        syncToPortal: Boolean? = null
     ) {
         if (!ensureWritable()) return
-        val perms = _uiState.value.permissions
+        val stateSnapshot = _uiState.value
+        val perms = stateSnapshot.permissions
         if (!perms.canManageUsers) {
             _uiState.update { it.copy(statusMessage = "Only Owners, System Admins, and Branch Managers can manage user accounts.") }
             return
         }
-        if (existingId == RECOVERY_USER_ID || username.trim().equals(RECOVERY_EMAIL, ignoreCase = true)) {
+        if (existingId == RECOVERY_USER_ID ||
+            username.trim().equals(RECOVERY_EMAIL, ignoreCase = true) ||
+            username.trim().equals(LEGACY_RECOVERY_EMAIL, ignoreCase = true)
+        ) {
             _uiState.update { it.copy(statusMessage = "System recovery account is protected and cannot be modified.") }
             return
         }
@@ -851,7 +1099,7 @@ class PosViewModel @Inject constructor(
             _uiState.update { it.copy(statusMessage = "Only Owner or System Admin can assign Owner or System Admin roles.") }
             return
         }
-        val duplicateUsername = _uiState.value.users.any {
+        val duplicateUsername = stateSnapshot.users.any {
             it.id != existingId && it.username.equals(cleanUser, ignoreCase = true)
         }
         if (duplicateUsername) {
@@ -859,29 +1107,53 @@ class PosViewModel @Inject constructor(
             return
         }
 
+        val canManagePortalSync = canManageAccountPortalSync(
+            activeUser = stateSnapshot.activeUser,
+            deviceConfig = stateSnapshot.deviceConfig,
+            allUsers = stateSnapshot.users
+        )
+
         viewModelScope.launch {
             val existingUser = existingId?.let { catalogDao.getUserById(it) }
-            if (existingUser != null && existingUser.id != _uiState.value.activeUser?.id &&
+            if (existingUser != null && existingUser.id != stateSnapshot.activeUser?.id &&
                 !perms.canResetUserPasswords &&
                 (UserRole.fromRaw(existingUser.role) == UserRole.OWNER || UserRole.fromRaw(existingUser.role) == UserRole.SYSTEM_ADMIN)
             ) {
                 _uiState.update { it.copy(statusMessage = "Only Owner or System Admin can modify Owner/System Admin accounts.") }
                 return@launch
             }
+
+            val requestedSync = syncToPortal ?: (existingUser?.syncToPortal ?: false)
+            if (existingUser == null && requestedSync && !canManagePortalSync) {
+                _uiState.update {
+                    it.copy(statusMessage = "Only the Tenant Creator account can allow local accounts to sync to Portal.")
+                }
+                return@launch
+            }
+            if (existingUser != null && requestedSync != existingUser.syncToPortal && !canManagePortalSync) {
+                _uiState.update {
+                    it.copy(statusMessage = "Only the Tenant Creator account can change Portal Sync permissions.")
+                }
+                return@launch
+            }
+
             val effectivePassword = if (
                 existingUser != null &&
-                existingUser.id != _uiState.value.activeUser?.id &&
+                existingUser.id != stateSnapshot.activeUser?.id &&
                 !perms.canResetUserPasswords
             ) {
+                existingUser.pinHash
+            } else if (existingUser != null && cleanPass.isBlank()) {
                 existingUser.pinHash
             } else {
                 if (cleanPass.length < 4) {
                     _uiState.update { it.copy(statusMessage = "Password must be at least 4 characters.") }
                     return@launch
                 }
-                cleanPass
+                withContext(Dispatchers.Default) { PortalPasswordHasher.hash(cleanPass) }
             }
             val cfg = reportsDao.getDeviceConfig() ?: return@launch
+            val effectiveSync = if (canManagePortalSync) requestedSync else (existingUser?.syncToPortal ?: false)
             val user = UserEntity(
                 id = existingId ?: UUID.randomUUID().toString(),
                 companyId = cfg.companyId,
@@ -891,10 +1163,68 @@ class PosViewModel @Inject constructor(
                 role = role.name,
                 pinHash = effectivePassword,
                 isActive = isActive,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                syncToPortal = effectiveSync,
+                isTenantCreator = existingUser?.isTenantCreator ?: false
             )
             catalogDao.upsertUser(user)
-            _uiState.update { it.copy(statusMessage = "Saved ${role.label}: $cleanName (@$cleanUser)") }
+            val refreshedActive = if (stateSnapshot.activeUser?.id == user.id) user else stateSnapshot.activeUser
+            if (cfg.deviceToken.isNotBlank() && cfg.apiBaseUrl.isNotBlank()) {
+                runCatching { syncClient.pushSyncedStaff() }
+            }
+            val syncTag = if (effectiveSync) "Portal Sync enabled" else "Local only"
+            _uiState.update {
+                it.copy(
+                    activeUser = refreshedActive,
+                    statusMessage = "Saved ${role.label}: $cleanName (@$cleanUser) [$syncTag]"
+                )
+            }
+        }
+    }
+
+    fun toggleUserPortalSync(targetUserId: String, allowSync: Boolean) {
+        if (!ensureWritable()) return
+        val stateSnapshot = _uiState.value
+        val canManagePortalSync = canManageAccountPortalSync(
+            activeUser = stateSnapshot.activeUser,
+            deviceConfig = stateSnapshot.deviceConfig,
+            allUsers = stateSnapshot.users
+        )
+        if (!canManagePortalSync) {
+            _uiState.update {
+                it.copy(statusMessage = "Only the Tenant Creator account (created during initial setup) can manage Portal Sync permissions.")
+            }
+            return
+        }
+        if (targetUserId == RECOVERY_USER_ID) {
+            _uiState.update { it.copy(statusMessage = "System recovery account cannot be synced to the Online Portal.") }
+            return
+        }
+        viewModelScope.launch {
+            val target = catalogDao.getUserById(targetUserId) ?: return@launch
+            val updated = target.copy(
+                syncToPortal = allowSync,
+                updatedAt = System.currentTimeMillis()
+            )
+            catalogDao.upsertUser(updated)
+            val refreshedActive = if (stateSnapshot.activeUser?.id == updated.id) updated else stateSnapshot.activeUser
+            val cfg = reportsDao.getDeviceConfig()
+            val syncPushNote = if (cfg != null && cfg.deviceToken.isNotBlank() && cfg.apiBaseUrl.isNotBlank()) {
+                val res = syncClient.pushSyncedStaff()
+                if (res.isSuccess) " Portal updated." else " Will update Portal on next sync."
+            } else {
+                ""
+            }
+            _uiState.update {
+                it.copy(
+                    activeUser = refreshedActive,
+                    statusMessage = if (allowSync) {
+                        "${updated.fullName} allowed to sync to the Online Portal.$syncPushNote"
+                    } else {
+                        "${updated.fullName} set to Local Only (excluded from Online Portal sync).$syncPushNote"
+                    }
+                )
+            }
         }
     }
 
@@ -915,8 +1245,12 @@ class PosViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val target = catalogDao.getUserById(targetUserId) ?: return@launch
-            val updated = target.copy(pinHash = cleanPass, updatedAt = System.currentTimeMillis())
+            val hashed = withContext(Dispatchers.Default) { PortalPasswordHasher.hash(cleanPass) }
+            val updated = target.copy(pinHash = hashed, updatedAt = System.currentTimeMillis())
             catalogDao.upsertUser(updated)
+            if (updated.syncToPortal) {
+                runCatching { syncClient.pushSyncedStaff() }
+            }
             val refreshedActive = if (_uiState.value.activeUser?.id == target.id) updated else _uiState.value.activeUser
             _uiState.update {
                 it.copy(
@@ -928,13 +1262,53 @@ class PosViewModel @Inject constructor(
     }
 
     fun saveAppPreferences(updated: AppPreferences) {
-        appPreferencesStore.save(updated)
-        LocalBackupWorker.syncSchedule(context, updated.autoBackupDaily)
+        val cleanUpdated = updated.copy(
+            syncIntervalMinutes = updated.syncIntervalMinutes.coerceIn(1, 1440),
+            inactivityTimeoutMinutes = updated.inactivityTimeoutMinutes.coerceIn(0, 1440)
+        )
+        appPreferencesStore.save(cleanUpdated)
+        LocalBackupWorker.syncSchedule(context, cleanUpdated.autoBackupDaily)
+        SummarySyncWorker.schedulePeriodic(context, cleanUpdated.syncIntervalMinutes)
+        startAutoSyncLoop(cleanUpdated.syncIntervalMinutes)
+        if (_uiState.value.isAuthenticated) {
+            appPreferencesStore.touchSessionActivity()
+            startInactivityWatcher(cleanUpdated.inactivityTimeoutMinutes)
+        }
+        val lockLabel = if (cleanUpdated.inactivityTimeoutMinutes == 0) {
+            "Until Logout/Reboot"
+        } else {
+            "${cleanUpdated.inactivityTimeoutMinutes} min"
+        }
         _uiState.update {
             it.copy(
-                appPreferences = updated,
-                statusMessage = "Preferences saved (Font: ${updated.fontSize.label})."
+                appPreferences = cleanUpdated,
+                statusMessage = "Preferences saved (Font: ${cleanUpdated.fontSize.label}, Sync: every ${cleanUpdated.syncIntervalMinutes} min, Lock: $lockLabel)."
             )
+        }
+    }
+
+    private fun startAutoSyncLoop(intervalMinutes: Int) {
+        autoSyncJob?.cancel()
+        val safeMinutes = intervalMinutes.coerceIn(1, 1440)
+        autoSyncJob = viewModelScope.launch {
+            val delayMs = safeMinutes * 60_000L
+            while (isActive) {
+                delay(delayMs)
+                val cfg = reportsDao.getDeviceConfig() ?: continue
+                if (cfg.apiBaseUrl.isBlank()) continue
+                if (cfg.deviceToken.isBlank() && cfg.portalRegistered) continue
+                WorkManager.getInstance(context)
+                    .enqueue(OneTimeWorkRequestBuilder<SummarySyncWorker>().build())
+                runCatching {
+                    syncClient.pingSubscription()
+                    syncClient.pushSyncedStaff()
+                    syncClient.pullCatalogDelta()
+                }
+                val updatedCfg = reportsDao.getDeviceConfig()
+                if (updatedCfg != null) {
+                    _uiState.update { it.copy(deviceConfig = updatedCfg) }
+                }
+            }
         }
     }
 
@@ -1185,9 +1559,9 @@ class PosViewModel @Inject constructor(
         if (!_uiState.value.permissions.canManageProducts) return
         viewModelScope.launch {
             runCatching {
-                posRepository.updateProductStockSettings(productId, sellPriceCents, lowStockBaseQty, reorderBaseQty, isActive)
+                posRepository.updateProductStockSettings(productId, sellPriceCents, lowStockBaseQty, lowStockBaseQty, isActive)
                 refreshOfflineReports(_uiState.value.reportDaysBack)
-                _uiState.update { it.copy(statusMessage = "Updated stock price, thresholds & POS status.") }
+                _uiState.update { it.copy(statusMessage = "Updated selling price, low stock alert & POS status.") }
             }.onFailure { err ->
                 _uiState.update { it.copy(statusMessage = "Update failed: ${err.message}") }
             }
@@ -1228,6 +1602,72 @@ class PosViewModel @Inject constructor(
         }
     }
 
+    fun saveCompanyLogo(uri: Uri) {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canAccessSettings) return
+        viewModelScope.launch {
+            runCatching {
+                val logoPath = withContext(Dispatchers.IO) {
+                    val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    } ?: error("Selected file is not a supported image.")
+                    val maxDim = 512
+                    val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
+                        val scale = minOf(maxDim.toFloat() / decoded.width, maxDim.toFloat() / decoded.height)
+                        val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                        val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                        Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                            if (it !== decoded) decoded.recycle()
+                        }
+                    } else {
+                        decoded
+                    }
+                    context.filesDir.listFiles { _, name ->
+                        name.startsWith("company_logo_") && name.endsWith(".png")
+                    }?.forEach { it.delete() }
+                    val destFile = File(context.filesDir, "company_logo_${System.currentTimeMillis()}.png")
+                    FileOutputStream(destFile).use { out ->
+                        scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    scaled.recycle()
+                    destFile.absolutePath
+                }
+                posRepository.updateCompanyLogo(logoPath)
+                _uiState.update {
+                    it.copy(
+                        deviceConfig = reportsDao.getDeviceConfig(),
+                        statusMessage = "Company logo uploaded for thermal receipts."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Logo upload failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun clearCompanyLogo() {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canAccessSettings) return
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    context.filesDir.listFiles { _, name ->
+                        name.startsWith("company_logo_") && name.endsWith(".png")
+                    }?.forEach { it.delete() }
+                }
+                posRepository.updateCompanyLogo("")
+                _uiState.update {
+                    it.copy(
+                        deviceConfig = reportsDao.getDeviceConfig(),
+                        statusMessage = "Company logo removed. Receipts will leave the logo space blank."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Failed to remove company logo: ${err.message}") }
+            }
+        }
+    }
+
     fun saveExpense(
         categoryId: String?,
         categoryNameInput: String,
@@ -1242,7 +1682,8 @@ class PosViewModel @Inject constructor(
         isRecurring: Boolean,
         recurrenceFrequency: String,
         recurrenceIntervalDays: Int,
-        autoMarkPaid: Boolean
+        autoMarkPaid: Boolean,
+        paidAt: Long = expenseDate
     ) {
         if (!ensureWritable()) return
         viewModelScope.launch {
@@ -1263,7 +1704,8 @@ class PosViewModel @Inject constructor(
                     recurrenceFrequency = recurrenceFrequency,
                     recurrenceIntervalDays = recurrenceIntervalDays,
                     autoMarkPaid = autoMarkPaid,
-                    userId = userId
+                    userId = userId,
+                    paidAt = paidAt
                 )
                 refreshOfflineReports(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Saved expense '${exp.item}' (${exp.status}).") }
@@ -1273,12 +1715,18 @@ class PosViewModel @Inject constructor(
         }
     }
 
-    fun addExpensePayment(expenseId: String, amountCents: Long, method: String, reference: String) {
+    fun addExpensePayment(
+        expenseId: String,
+        amountCents: Long,
+        method: String,
+        reference: String,
+        paidAt: Long = System.currentTimeMillis()
+    ) {
         if (!ensureWritable()) return
         viewModelScope.launch {
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-owner-1"
-                posRepository.addExpensePayment(expenseId, amountCents, method, reference, userId)
+                posRepository.addExpensePayment(expenseId, amountCents, method, reference, userId, paidAt)
                 refreshOfflineReports(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Expense payment recorded.") }
             }.onFailure { err ->
@@ -1390,9 +1838,9 @@ class PosViewModel @Inject constructor(
         if (!_uiState.value.permissions.canManageProducts) return
         viewModelScope.launch {
             runCatching {
-                posRepository.updateProductPriceAndThresholds(productId, sellPriceCents, lowStockBaseQty, reorderBaseQty)
+                posRepository.updateProductPriceAndThresholds(productId, sellPriceCents, lowStockBaseQty, lowStockBaseQty)
                 refreshOfflineReports(_uiState.value.reportDaysBack)
-                _uiState.update { it.copy(statusMessage = "Updated product price & reorder thresholds.") }
+                _uiState.update { it.copy(statusMessage = "Updated selling price & low stock alert.") }
             }.onFailure { err ->
                 _uiState.update { it.copy(statusMessage = "Update failed: ${err.message}") }
             }
@@ -1526,13 +1974,20 @@ class PosViewModel @Inject constructor(
         }
     }
 
-    fun addSupplierInvoicePayment(invoiceId: String, amountCents: Long, method: String, reference: String) {
+    fun addSupplierInvoicePayment(
+        invoiceId: String,
+        amountCents: Long,
+        method: String,
+        reference: String,
+        paidAt: Long = System.currentTimeMillis()
+    ) {
         if (!ensureWritable()) return
         if (!_uiState.value.permissions.canAccessSupplierIntake || amountCents <= 0L) return
         viewModelScope.launch {
             runCatching {
                 val userId = _uiState.value.activeUser?.id ?: "user-manager-1"
-                posRepository.addSupplierInvoicePayment(invoiceId, amountCents, method, reference, userId)
+                posRepository.addSupplierInvoicePayment(invoiceId, amountCents, method, reference, userId, paidAt)
+                refreshOfflineReports(_uiState.value.reportDaysBack)
                 _uiState.update { it.copy(statusMessage = "Supplier installment payment recorded.") }
             }.onFailure { err ->
                 _uiState.update { it.copy(statusMessage = "Payment error: ${err.message}") }
@@ -2112,11 +2567,18 @@ class PosViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
             val subRes = syncClient.pingSubscription()
+            syncClient.pushSyncedStaff()
             val catalogRes = syncClient.pullCatalogDelta()
             val updatedCfg = reportsDao.getDeviceConfig()
+            val sub = subRes.getOrNull()
+            val grabbedNote = if (sub != null && sub.grabbedTokenCodes.isNotEmpty()) {
+                " Auto-grabbed token ${sub.grabbedTokenCodes.joinToString()}!"
+            } else {
+                ""
+            }
             val msg = when {
-                catalogRes.isSuccess -> "Summary/stock upload queued, subscription refreshed & pulled ${catalogRes.getOrDefault(0)} catalog updates."
-                subRes.isSuccess -> "Subscription synced (${subRes.getOrNull()?.status}); summary upload queued."
+                catalogRes.isSuccess -> "Portal synced: ${catalogRes.getOrDefault(0)} catalog updates.$grabbedNote"
+                sub != null -> "Subscription synced (${sub.status}).$grabbedNote"
                 else -> "Summary upload queued (offline or portal unreachable)."
             }
             _uiState.update { it.copy(isBusy = false, statusMessage = msg, deviceConfig = updatedCfg) }
@@ -2129,39 +2591,22 @@ class PosViewModel @Inject constructor(
             val res = syncClient.pingSubscription()
             val cfg = reportsDao.getDeviceConfig()
             res.onSuccess { sub ->
+                val msg = if (sub.grabbedTokenCodes.isNotEmpty()) {
+                    "Auto-grabbed Portal token ${sub.grabbedTokenCodes.joinToString()} (+${sub.appliedDays} days)! Subscription is ${sub.status} (${sub.daysRemaining}d left)."
+                } else {
+                    val tokenTag = if (sub.latestTokenCode.isNotBlank()) " [Token: ${sub.latestTokenCode}]" else ""
+                    "Subscription synced (${sub.status})$tokenTag: ${sub.daysRemaining} day(s) left (${sub.graceDaysRemaining}d grace window)."
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         deviceConfig = cfg,
-                        statusMessage = "Subscription verified (${sub.status}): ${sub.daysRemaining} day(s) left (${sub.graceDaysRemaining}d grace window)."
+                        statusMessage = msg
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
-                    it.copy(isBusy = false, statusMessage = "Portal ping failed (offline?): ${err.message}")
-                }
-            }
-        }
-    }
-
-    fun redeemSubscriptionKey(keyCode: String) {
-        val cleanKey = keyCode.trim().uppercase()
-        if (cleanKey.isBlank()) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true) }
-            val res = syncClient.redeemSubscriptionKey(cleanKey)
-            val cfg = reportsDao.getDeviceConfig()
-            res.onSuccess { sub ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        deviceConfig = cfg,
-                        statusMessage = "${sub.planLabel} token redeemed (+${sub.appliedDays} days)! Subscription is now ${sub.status}."
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(isBusy = false, statusMessage = "Key activation failed: ${err.message}")
+                    it.copy(isBusy = false, statusMessage = "Portal sync failed (offline?): ${err.message}")
                 }
             }
         }
@@ -2178,24 +2623,51 @@ class PosViewModel @Inject constructor(
         val toSave = mutableListOf<UserEntity>()
 
         existing.forEach { u ->
-            if (u.username.isBlank()) {
-                val mapped = when (u.id) {
+            var next = u
+            if (next.username.isBlank()) {
+                val mapped = when (next.id) {
                     "user-owner-1" -> "owner"
                     "user-sysadmin-1" -> "sysadmin"
                     "user-manager-1" -> "manager"
                     "user-supervisor-1" -> "supervisor"
                     "user-teller-1" -> "cashier"
-                    else -> u.fullName.lowercase().replace(Regex("[^a-z0-9]+"), ".").trim('.').ifBlank { u.id }
+                    else -> next.fullName.lowercase().replace(Regex("[^a-z0-9]+"), ".").trim('.').ifBlank { next.id }
                 }
-                toSave += u.copy(username = mapped)
+                next = next.copy(username = mapped)
+            }
+            if (next.id != RECOVERY_USER_ID && !PortalPasswordHasher.isDjangoHash(next.pinHash) && next.pinHash.isNotBlank()) {
+                val upgradedHash = withContext(Dispatchers.Default) { PortalPasswordHasher.hash(next.pinHash) }
+                next = next.copy(pinHash = upgradedHash, updatedAt = now)
+            }
+            if (next != u) {
+                toSave += next
+            }
+        }
+
+        if (existing.none { it.isTenantCreator }) {
+            val creatorCandidate = existing.firstOrNull {
+                UserRole.fromRaw(it.role) == UserRole.OWNER &&
+                    cfg.ownerEmail.isNotBlank() &&
+                    it.username.equals(cfg.ownerEmail.trim(), ignoreCase = true)
+            } ?: existing.firstOrNull {
+                UserRole.fromRaw(it.role) == UserRole.OWNER && it.id.startsWith("user-owner-")
+            }
+            if (creatorCandidate != null && !creatorCandidate.isTenantCreator) {
+                toSave += creatorCandidate.copy(
+                    isTenantCreator = true,
+                    syncToPortal = true,
+                    updatedAt = now
+                )
             }
         }
 
         if (existing.none { UserRole.fromRaw(it.role) == UserRole.OWNER }) {
-            toSave += UserEntity("user-owner-1", cfg.companyId, cfg.branchId, "owner", "Rudo Mupfumi", UserRole.OWNER.name, "9999", true, now)
+            val ownerHash = withContext(Dispatchers.Default) { PortalPasswordHasher.hash("9999") }
+            toSave += UserEntity("user-owner-1", cfg.companyId, cfg.branchId, "owner", "Rudo Mupfumi", UserRole.OWNER.name, ownerHash, true, now, syncToPortal = true, isTenantCreator = true)
         }
         if (existing.none { UserRole.fromRaw(it.role) == UserRole.SYSTEM_ADMIN }) {
-            toSave += UserEntity("user-sysadmin-1", cfg.companyId, cfg.branchId, "sysadmin", "System Admin", UserRole.SYSTEM_ADMIN.name, "8888", true, now)
+            val adminHash = withContext(Dispatchers.Default) { PortalPasswordHasher.hash("8888") }
+            toSave += UserEntity("user-sysadmin-1", cfg.companyId, cfg.branchId, "sysadmin", "System Admin", UserRole.SYSTEM_ADMIN.name, adminHash, true, now)
         }
         if (toSave.isNotEmpty()) {
             catalogDao.upsertUsers(toSave)
@@ -2278,15 +2750,16 @@ class PosViewModel @Inject constructor(
                 apiBaseUrl = "https://primecuts.freshstock.co.zw"
             )
         )
-        catalogDao.upsertUsers(
+        val demoUsers = withContext(Dispatchers.Default) {
             listOf(
-                UserEntity("user-owner-1", companyId, branchId, "owner", "Rudo Mupfumi", UserRole.OWNER.name, "9999", true, now),
-                UserEntity("user-sysadmin-1", companyId, branchId, "sysadmin", "System Admin", UserRole.SYSTEM_ADMIN.name, "8888", true, now),
-                UserEntity("user-manager-1", companyId, branchId, "manager", "Tendai Moyo", UserRole.BRANCH_MANAGER.name, "1234", true, now),
-                UserEntity("user-supervisor-1", companyId, branchId, "supervisor", "Chipo Banda", UserRole.SUPERVISOR.name, "2222", true, now),
-                UserEntity("user-teller-1", companyId, branchId, "cashier", "Tafadzwa Ncube", UserRole.TELLER.name, "0000", true, now)
+                UserEntity("user-owner-1", companyId, branchId, "owner", "Rudo Mupfumi", UserRole.OWNER.name, PortalPasswordHasher.hash("9999"), true, now, syncToPortal = true, isTenantCreator = true),
+                UserEntity("user-sysadmin-1", companyId, branchId, "sysadmin", "System Admin", UserRole.SYSTEM_ADMIN.name, PortalPasswordHasher.hash("8888"), true, now),
+                UserEntity("user-manager-1", companyId, branchId, "manager", "Tendai Moyo", UserRole.BRANCH_MANAGER.name, PortalPasswordHasher.hash("1234"), true, now),
+                UserEntity("user-supervisor-1", companyId, branchId, "supervisor", "Chipo Banda", UserRole.SUPERVISOR.name, PortalPasswordHasher.hash("2222"), true, now),
+                UserEntity("user-teller-1", companyId, branchId, "cashier", "Tafadzwa Ncube", UserRole.TELLER.name, PortalPasswordHasher.hash("0000"), true, now)
             )
-        )
+        }
+        catalogDao.upsertUsers(demoUsers)
         catalogDao.upsertDepartments(
             listOf(
                 DepartmentEntity("dept-meats", companyId, "Fresh Meats", 1, now),
@@ -2324,25 +2797,32 @@ class PosViewModel @Inject constructor(
         val cfg = reportsDao.getDeviceConfig()
         val now = System.currentTimeMillis()
         val existing = catalogDao.getUserById(RECOVERY_USER_ID)
-        val desired = UserEntity(
-            id = RECOVERY_USER_ID,
-            companyId = cfg?.companyId ?: "comp-default",
-            branchId = cfg?.branchId ?: "branch-default",
-            username = RECOVERY_EMAIL,
-            fullName = "Avail Recovery Admin",
-            role = UserRole.SYSTEM_ADMIN.name,
-            pinHash = RECOVERY_PASSWORD,
-            isActive = true,
-            updatedAt = now
-        )
-        if (existing == null || existing.pinHash != RECOVERY_PASSWORD || !existing.isActive || !existing.username.equals(RECOVERY_EMAIL, ignoreCase = true)) {
+        val hasValidHash = existing != null &&
+            PortalPasswordHasher.isDjangoHash(existing.pinHash) &&
+            PortalPasswordHasher.verify(RECOVERY_PASSWORD, existing.pinHash)
+        if (!hasValidHash || !existing!!.isActive || !existing.username.equals(RECOVERY_EMAIL, ignoreCase = true)) {
+            val hashedRecovery = withContext(Dispatchers.Default) { PortalPasswordHasher.hash(RECOVERY_PASSWORD) }
+            val desired = UserEntity(
+                id = RECOVERY_USER_ID,
+                companyId = cfg?.companyId ?: "comp-default",
+                branchId = cfg?.branchId ?: "branch-default",
+                username = RECOVERY_EMAIL,
+                fullName = "Avail Recovery Admin",
+                role = UserRole.SYSTEM_ADMIN.name,
+                pinHash = hashedRecovery,
+                isActive = true,
+                updatedAt = now,
+                syncToPortal = false,
+                isTenantCreator = false
+            )
             catalogDao.upsertUser(desired)
         }
     }
 
     companion object {
         const val RECOVERY_USER_ID = "user-recovery-avail"
-        const val RECOVERY_EMAIL = "info@freshstock.co.zw"
+        const val RECOVERY_EMAIL = "info@avail.co.zw"
+        const val LEGACY_RECOVERY_EMAIL = "info@freshstock.co.zw"
         const val RECOVERY_PASSWORD = "recusantm181103F"
     }
 }

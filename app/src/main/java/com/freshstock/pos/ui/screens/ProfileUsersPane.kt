@@ -17,14 +17,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -40,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.entity.UserEntity
 import com.freshstock.pos.ui.RolePermissions
@@ -47,20 +58,24 @@ import com.freshstock.pos.ui.UserRole
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileUsersPane(
     activeUser: UserEntity?,
     activeRole: UserRole,
     permissions: RolePermissions,
+    canManagePortalSync: Boolean,
     allUsers: List<UserEntity>,
     onUpdateOwnProfile: (username: String, fullName: String, newPassword: String) -> Unit,
     onOpenAccountSwitch: () -> Unit,
-    onSaveUserAccount: (existingId: String?, username: String, fullName: String, role: UserRole, password: String, isActive: Boolean) -> Unit,
+    onSaveUserAccount: (existingId: String?, username: String, fullName: String, role: UserRole, password: String, isActive: Boolean, syncToPortal: Boolean) -> Unit,
+    onToggleUserPortalSync: (targetUserId: String, allowSync: Boolean) -> Unit,
     onResetUserPassword: (targetUserId: String, newPassword: String) -> Unit
 ) {
-    var usernameInput by remember(activeUser) { mutableStateOf(activeUser?.username ?: "") }
-    var nameInput by remember(activeUser) { mutableStateOf(activeUser?.fullName ?: "") }
-    var passwordInput by remember(activeUser) { mutableStateOf(activeUser?.pinHash ?: "") }
+    var usernameInput by remember(activeUser?.id) { mutableStateOf(activeUser?.username ?: "") }
+    var nameInput by remember(activeUser?.id) { mutableStateOf(activeUser?.fullName ?: "") }
+    var passwordInput by remember(activeUser?.id) { mutableStateOf("") }
+    var showOwnPassword by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserEntity?>(null) }
     var resetTargetUser by remember { mutableStateOf<UserEntity?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -112,14 +127,27 @@ fun ProfileUsersPane(
                 OutlinedTextField(
                     value = passwordInput,
                     onValueChange = { passwordInput = it },
-                    label = { Text("Password (4+ chars)") },
+                    label = { Text("New Password (leave blank to keep current)") },
+                    visualTransformation = if (showOwnPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showOwnPassword = !showOwnPassword }) {
+                            Icon(
+                                imageVector = if (showOwnPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showOwnPassword) "Hide password" else "Show password"
+                            )
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { onUpdateOwnProfile(usernameInput, nameInput, passwordInput) },
+                        enabled = usernameInput.isNotBlank() && nameInput.isNotBlank() && (passwordInput.isBlank() || passwordInput.trim().length >= 4),
+                        onClick = {
+                            onUpdateOwnProfile(usernameInput, nameInput, passwordInput)
+                            passwordInput = ""
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary)
                     ) {
                         Text("Save My Profile", maxLines = 1, softWrap = false)
@@ -146,6 +174,7 @@ fun ProfileUsersPane(
                         Text("• Settings (Preferences, Config & Backups): ${if (permissions.canAccessSettings) "Allowed" else "Restricted"}", style = MaterialTheme.typography.bodySmall)
                         Text("• Manage Staff Accounts: ${if (permissions.canManageUsers) "Allowed" else "Restricted"}", style = MaterialTheme.typography.bodySmall)
                         Text("• Reset Other Users' Passwords / PINs: ${if (permissions.canResetUserPasswords) "Allowed" else "Restricted (Owner / System Admin only)"}", style = MaterialTheme.typography.bodySmall)
+                        Text("• Manage Portal Account Sync: ${if (canManagePortalSync) "Allowed (Tenant Creator)" else "Restricted (Tenant Creator account only)"}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -187,6 +216,24 @@ fun ProfileUsersPane(
 
                 HorizontalDivider(color = FreshStockColors.BorderLight)
 
+                Surface(
+                    color = if (canManagePortalSync) FreshStockColors.GreenSoft else FreshStockColors.SurfaceMuted,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, if (canManagePortalSync) FreshStockColors.GreenPrimary else FreshStockColors.BorderLight),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (canManagePortalSync) {
+                            "Tenant Creator Controls Active: You can toggle which local accounts sync to the Online Portal."
+                        } else {
+                            "Portal Sync Control: Only the initial-setup Tenant Creator account can allow or block local accounts from syncing online."
+                        },
+                        color = if (canManagePortalSync) FreshStockColors.GreenOnSoft else FreshStockColors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
                 if (!permissions.canManageUsers) {
                     Surface(
                         color = FreshStockColors.WarningSoft,
@@ -203,7 +250,11 @@ fun ProfileUsersPane(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         allUsers
-                            .filterNot { it.id == "user-recovery-avail" || it.username.equals("info@freshstock.co.zw", ignoreCase = true) }
+                            .filterNot {
+                                it.id == "user-recovery-avail" ||
+                                    it.username.equals("info@avail.co.zw", ignoreCase = true) ||
+                                    it.username.equals("info@freshstock.co.zw", ignoreCase = true)
+                            }
                             .forEach { user ->
                             val role = UserRole.fromRaw(user.role)
                             val isSelf = user.id == activeUser?.id
@@ -220,13 +271,33 @@ fun ProfileUsersPane(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
                                             Text(user.fullName, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                             RoleBadge(role)
+                                            if (user.isTenantCreator) {
+                                                Surface(color = Color(0xFFEDE9FE), shape = MaterialTheme.shapes.small) {
+                                                    Text("Tenant Creator", color = Color(0xFF5B21B6), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                                }
+                                            }
                                             if (isSelf) {
                                                 Surface(color = FreshStockColors.GreenSoft, shape = MaterialTheme.shapes.small) {
                                                     Text("You", color = FreshStockColors.GreenOnSoft, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                                 }
+                                            }
+                                            Surface(
+                                                color = if (user.syncToPortal) Color(0xFFDBEAFE) else Color(0xFFE2E8F0),
+                                                shape = MaterialTheme.shapes.small
+                                            ) {
+                                                Text(
+                                                    if (user.syncToPortal) "Portal Sync: On" else "Local Only",
+                                                    color = if (user.syncToPortal) FreshStockColors.NavyDark else FreshStockColors.TextSecondary,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
                                             }
                                             if (!user.isActive) {
                                                 Surface(color = FreshStockColors.ErrorSoft, shape = MaterialTheme.shapes.small) {
@@ -236,7 +307,20 @@ fun ProfileUsersPane(
                                         }
                                         Text("Username: @${user.username.ifBlank { user.fullName.lowercase() }} • Password: ••••", style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (canManagePortalSync) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    "Sync",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = FreshStockColors.TextSecondary
+                                                )
+                                                Switch(
+                                                    checked = user.syncToPortal,
+                                                    onCheckedChange = { allowed -> onToggleUserPortalSync(user.id, allowed) }
+                                                )
+                                            }
+                                        }
                                         if (permissions.canResetUserPasswords && !isSelf) {
                                             OutlinedButton(onClick = { resetTargetUser = user }) {
                                                 Text("Reset Password", color = FreshStockColors.WarningAmber, maxLines = 1, softWrap = false)
@@ -263,9 +347,10 @@ fun ProfileUsersPane(
             existingUsers = allUsers,
             canAssignPrivilegedRoles = permissions.canResetUserPasswords,
             canEditPin = true,
+            canManagePortalSync = canManagePortalSync,
             onDismiss = { showCreateDialog = false },
-            onSave = { uname, name, role, pass, active ->
-                onSaveUserAccount(null, uname, name, role, pass, active)
+            onSave = { uname, name, role, pass, active, allowSync ->
+                onSaveUserAccount(null, uname, name, role, pass, active, allowSync)
                 showCreateDialog = false
             }
         )
@@ -277,9 +362,10 @@ fun ProfileUsersPane(
             existingUsers = allUsers,
             canAssignPrivilegedRoles = permissions.canResetUserPasswords,
             canEditPin = permissions.canResetUserPasswords || target.id == activeUser?.id,
+            canManagePortalSync = canManagePortalSync,
             onDismiss = { editingUser = null },
-            onSave = { uname, name, role, pass, active ->
-                onSaveUserAccount(target.id, uname, name, role, pass, active)
+            onSave = { uname, name, role, pass, active, allowSync ->
+                onSaveUserAccount(target.id, uname, name, role, pass, active, allowSync)
                 editingUser = null
             }
         )
@@ -319,15 +405,16 @@ fun RoleBadge(role: UserRole) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UserAccountDialog(
     existing: UserEntity?,
     existingUsers: List<UserEntity>,
     canAssignPrivilegedRoles: Boolean,
     canEditPin: Boolean,
+    canManagePortalSync: Boolean,
     onDismiss: () -> Unit,
-    onSave: (username: String, fullName: String, role: UserRole, password: String, isActive: Boolean) -> Unit
+    onSave: (username: String, fullName: String, role: UserRole, password: String, isActive: Boolean, syncToPortal: Boolean) -> Unit
 ) {
     var username by remember { mutableStateOf(existing?.username ?: "staff${existingUsers.size + 1}") }
     var fullName by remember { mutableStateOf(existing?.fullName ?: "Staff Member ${existingUsers.size + 1}") }
@@ -336,45 +423,125 @@ private fun UserAccountDialog(
         else listOf(UserRole.BRANCH_MANAGER, UserRole.SUPERVISOR, UserRole.TELLER)
     }
     var selectedRole by remember { mutableStateOf(UserRole.fromRaw(existing?.role)) }
-    var password by remember { mutableStateOf(existing?.pinHash ?: "") }
+    var roleExpanded by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
+    var syncToPortal by remember { mutableStateOf(existing?.syncToPortal ?: false) }
+
+    val passwordValid = when {
+        existing == null -> password.trim().length >= 4
+        !canEditPin -> true
+        else -> password.isBlank() || password.trim().length >= 4
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New Staff Account" else "Edit Staff Account") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = username, onValueChange = { username = it.trim().lowercase() }, label = { Text("Username") }, singleLine = true)
-                OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true)
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it.trim().lowercase() },
+                    label = { Text("Username") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Full Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 if (canEditPin) {
-                    OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("Password (4+ chars)") }, singleLine = true)
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = {
+                            Text(
+                                if (existing == null) "Password (4+ chars)"
+                                else "Set New Password (leave blank to keep current)"
+                            )
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else {
                     Text(
-                        "Only an Owner or System Admin can reset another user's password.",
+                        "Only an Owner or System Admin can change another user's password.",
                         style = MaterialTheme.typography.bodySmall,
                         color = FreshStockColors.TextSecondary
                     )
                 }
-                Text("Role Privilege", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    availableRoles.forEach { r ->
-                        FilterChip(
-                            selected = selectedRole == r,
-                            onClick = { selectedRole = r },
-                            label = { Text(r.label, maxLines = 1, softWrap = false) }
-                        )
+                ExposedDropdownMenuBox(
+                    expanded = roleExpanded,
+                    onExpandedChange = { roleExpanded = !roleExpanded },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = selectedRole.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Role Privilege") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roleExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(
+                        expanded = roleExpanded,
+                        onDismissRequest = { roleExpanded = false }
+                    ) {
+                        availableRoles.forEach { r ->
+                            DropdownMenuItem(
+                                text = { Text(r.label) },
+                                onClick = {
+                                    selectedRole = r
+                                    roleExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("Account Active")
                     Switch(checked = isActive, onCheckedChange = { isActive = it })
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Sync to Online Portal")
+                        Text(
+                            if (canManagePortalSync) {
+                                "Allow this local account to sync and log in on the online portal"
+                            } else {
+                                "Locked: only the Tenant Creator account can change this"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = FreshStockColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = syncToPortal,
+                        enabled = canManagePortalSync,
+                        onCheckedChange = { syncToPortal = it }
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = username.isNotBlank() && fullName.isNotBlank() && (!canEditPin || password.trim().length >= 4),
-                onClick = { onSave(username, fullName, selectedRole, password, isActive) }
+                enabled = username.isNotBlank() && fullName.isNotBlank() && passwordValid,
+                onClick = { onSave(username, fullName, selectedRole, password, isActive, syncToPortal) }
             ) { Text("Save Account") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -389,6 +556,7 @@ private fun ResetPasswordPinDialog(
 ) {
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var showPin by remember { mutableStateOf(false) }
     val mismatch = confirmPin.isNotEmpty() && newPin.trim() != confirmPin.trim()
     val valid = newPin.trim().length >= 4 && newPin.trim() == confirmPin.trim()
 
@@ -406,6 +574,15 @@ private fun ResetPasswordPinDialog(
                     value = newPin,
                     onValueChange = { newPin = it },
                     label = { Text("New PIN / Password (4+ chars)") },
+                    visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPin = !showPin }) {
+                            Icon(
+                                imageVector = if (showPin) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showPin) "Hide password" else "Show password"
+                            )
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -413,6 +590,7 @@ private fun ResetPasswordPinDialog(
                     value = confirmPin,
                     onValueChange = { confirmPin = it },
                     label = { Text("Confirm New PIN / Password") },
+                    visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

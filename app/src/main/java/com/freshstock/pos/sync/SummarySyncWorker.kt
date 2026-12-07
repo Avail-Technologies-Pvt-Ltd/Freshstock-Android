@@ -9,6 +9,8 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.freshstock.pos.data.local.dao.CatalogDao
+import com.freshstock.pos.data.local.dao.InventoryDao
 import com.freshstock.pos.data.local.dao.ReportsDao
 import com.freshstock.pos.data.local.dao.SalesDao
 import dagger.assisted.Assisted
@@ -37,6 +39,8 @@ class SummarySyncWorker @AssistedInject constructor(
     @Assisted workerParams: WorkerParameters,
     private val reportsDao: ReportsDao,
     private val salesDao: SalesDao,
+    private val inventoryDao: InventoryDao,
+    private val catalogDao: CatalogDao,
     private val tabletSyncClient: TabletSyncClient
 ) : CoroutineWorker(appContext, workerParams) {
 
@@ -153,7 +157,8 @@ class SummarySyncWorker @AssistedInject constructor(
             }
 
             val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val syncExpenses = reportsDao.getSyncExpensesInRange(dayStart, dayEnd)
+            val expenseSyncStart = dayStart - TimeUnit.DAYS.toMillis(30)
+            val syncExpenses = reportsDao.getSyncExpensesInRange(expenseSyncStart, dayEnd)
             if (syncExpenses.isNotEmpty()) {
                 val expArray = JSONArray().apply {
                     syncExpenses.forEach { exp ->
@@ -163,6 +168,8 @@ class SummarySyncWorker @AssistedInject constructor(
                                 .put("item", exp.item)
                                 .put("category", exp.category)
                                 .put("amountCents", exp.amountCents)
+                                .put("paidCents", exp.paidCents)
+                                .put("status", exp.status)
                                 .put("expenseDate", dateFmt.format(Date(exp.expenseDate)))
                                 .put("recordedAt", exp.expenseDate)
                         )
@@ -175,7 +182,8 @@ class SummarySyncWorker @AssistedInject constructor(
                 )
             }
 
-            // Upload current stock levels + FIFO batch cost & retail values
+            // Upload current stock levels + FIFO batch cost & retail values + low-stock & expiry alerts
+            val productMap = catalogDao.getAllProductsOnce().associateBy { it.id }
             val valuations = reportsDao.getBranchStockValuations(config.branchId)
             val valuationArray = JSONArray().apply {
                 valuations.forEach { v ->
@@ -190,13 +198,34 @@ class SummarySyncWorker @AssistedInject constructor(
                             .put("stockCostValueCents", v.stockCostValueCents)
                             .put("stockRetailValueCents", retailValue)
                             .put("activeBatchCount", v.activeBatchCount)
+                            .put("lowStockBaseQty", productMap[v.productId]?.lowStockBaseQty ?: 0L)
                     )
                 }
+            }
+
+            val expiryCutoffMs = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(30)
+            val batchAlertsArray = JSONArray().apply {
+                inventoryDao.getActiveBatchesWithExpiry(config.branchId)
+                    .filter { (it.expiryDate ?: Long.MAX_VALUE) <= expiryCutoffMs }
+                    .forEach { batch ->
+                        val prod = productMap[batch.productId]
+                        put(
+                            JSONObject()
+                                .put("batchId", batch.id)
+                                .put("productId", batch.productId)
+                                .put("productName", prod?.name ?: batch.productId)
+                                .put("batchCode", batch.batchCode)
+                                .put("baseUom", prod?.baseUom ?: "KG")
+                                .put("remainingBaseQty", batch.remainingBaseQty)
+                                .put("expiryDateMillis", batch.expiryDate)
+                        )
+                    }
             }
 
             val valuationBody = JSONObject()
                 .put("asOfTimestamp", System.currentTimeMillis())
                 .put("valuations", valuationArray)
+                .put("batchAlerts", batchAlertsArray)
 
             postJson(
                 url = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/stock-valuations",
@@ -205,7 +234,9 @@ class SummarySyncWorker @AssistedInject constructor(
             )
 
             reportsDao.saveDeviceConfig(config.copy(lastSummarySyncAt = System.currentTimeMillis()))
-            // Pull any product/price/staff updates made in the online portal
+            // Auto-grab any newly issued Portal subscription tokens, push portal-approved staff, then pull catalog
+            runCatching { tabletSyncClient.pingSubscription() }
+            tabletSyncClient.pushSyncedStaff()
             tabletSyncClient.pullCatalogDelta()
             Result.success()
         } catch (_: Exception) {
@@ -231,18 +262,19 @@ class SummarySyncWorker @AssistedInject constructor(
     companion object {
         private const val WORK_NAME = "freshstock_interval_summary_sync"
 
-        fun schedulePeriodic(context: Context) {
+        fun schedulePeriodic(context: Context, intervalMinutes: Int = 15) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<SummarySyncWorker>(15, TimeUnit.MINUTES)
+            val effectiveWorkManagerMinutes = intervalMinutes.toLong().coerceAtLeast(15L)
+            val request = PeriodicWorkRequestBuilder<SummarySyncWorker>(effectiveWorkManagerMinutes, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         }

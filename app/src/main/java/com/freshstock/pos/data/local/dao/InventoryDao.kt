@@ -71,6 +71,18 @@ interface InventoryDao {
     @Query("SELECT * FROM inventory_batches WHERE branch_id = :branchId ORDER BY received_at ASC, created_seq ASC")
     fun observeAllBatches(branchId: String): Flow<List<InventoryBatchEntity>>
 
+    @Query(
+        """
+        SELECT * FROM inventory_batches
+        WHERE branch_id = :branchId
+          AND status = 'ACTIVE'
+          AND remaining_base_qty > 0
+          AND expiry_date IS NOT NULL
+        ORDER BY expiry_date ASC
+        """
+    )
+    suspend fun getActiveBatchesWithExpiry(branchId: String): List<InventoryBatchEntity>
+
     @Query("SELECT * FROM supplier_invoices ORDER BY received_at DESC LIMIT 100")
     fun observeRecentInvoices(): Flow<List<SupplierInvoiceEntity>>
 

@@ -12,6 +12,8 @@ class EscPosFormatterTest {
             ReceiptPrintData(
                 companyName = "Prime Cuts Butchery",
                 branchName = "Central Branch",
+                phone = "+263771000222",
+                branchAddress = "12 Market St",
                 receiptNumber = "BR01-T01-000001",
                 cashierName = "John",
                 soldAtMillis = 1_764_864_000_000L,
@@ -26,11 +28,21 @@ class EscPosFormatterTest {
                 payments = listOf(
                     PaymentEntity("p1", "s1", "CASH", 1500L, 2000L, 500L, null, 1_764_864_000_000L)
                 ),
-                footerText = "Thank you!"
+                footerText = "Thank you!",
+                logoRasterEscPos = byteArrayOf(0x1D, 0x76, 0x30, 0x00)
             )
         )
 
         val text = String(bytes, Charsets.US_ASCII)
+        val idxCompany = text.indexOf("Prime Cuts Butchery")
+        val idxPhone = text.indexOf("Tel: +263771000222")
+        val idxItem = text.indexOf("Beef T-Bone Steak")
+        val idxPaid = text.indexOf("Paid (CASH)")
+        val idxCashier = text.indexOf("Cashier: John")
+        assertTrue(idxCompany in 0 until idxPhone)
+        assertTrue(idxPhone in 0 until idxItem)
+        assertTrue(idxItem in 0 until idxPaid)
+        assertTrue(idxPaid in 0 until idxCashier)
         assertTrue(text.contains("BR01-T01-000001"))
         assertTrue(text.contains("1.500 kg"))
         assertTrue(text.contains("TOTAL"))

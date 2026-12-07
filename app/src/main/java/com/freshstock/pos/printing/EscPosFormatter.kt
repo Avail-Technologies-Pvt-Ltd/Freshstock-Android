@@ -29,7 +29,8 @@ data class ReceiptPrintData(
     val taxCents: Long,
     val totalCents: Long,
     val payments: List<PaymentEntity>,
-    val footerText: String
+    val footerText: String,
+    val logoRasterEscPos: ByteArray? = null
 )
 
 data class DayEndCashflowDetailRow(
@@ -121,8 +122,13 @@ class EscPosFormatter(widthMm: Int = 58) {
 
         // ESC @ (Initialize printer)
         writeBytes(0x1B, 0x40)
-        // Center align + Bold
+        // Center align: 1) Optional Company Logo (leave blank if none) -> 2) Company Details -> 3) Contacts
         writeBytes(0x1B, 0x61, 0x01)
+        val logoBytes = data.logoRasterEscPos
+        if (logoBytes != null && logoBytes.isNotEmpty()) {
+            out.write(logoBytes)
+            writeLine("")
+        }
         writeBytes(0x1B, 0x45, 0x01)
         writeLine(data.companyName.take(columns))
         writeBytes(0x1B, 0x45, 0x00)
@@ -130,20 +136,19 @@ class EscPosFormatter(widthMm: Int = 58) {
         if (data.branchAddress.isNotBlank()) {
             writeLine(data.branchAddress.take(columns))
         }
-        if (data.phone.isNotBlank()) {
-            writeLine("Tel: ${data.phone}".take(columns))
-        }
         if (data.taxNumber.isNotBlank()) {
             writeLine("Tax/VAT: ${data.taxNumber}".take(columns))
         }
+        if (data.phone.isNotBlank()) {
+            writeLine("Tel: ${data.phone}".take(columns))
+        }
         writeLine("-".repeat(columns))
 
-        // Left align metadata
+        // Left align receipt number & date -> 4) Items
         writeBytes(0x1B, 0x61, 0x00)
         val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(data.soldAtMillis))
         writeLine("Rcpt: ${data.receiptNumber}")
         writeLine("Date: $dateStr")
-        writeLine("Cashier: ${data.cashierName}")
         writeLine("-".repeat(columns))
 
         for (line in data.lines) {
@@ -166,6 +171,7 @@ class EscPosFormatter(widthMm: Int = 58) {
         writeLine(padColumns("TOTAL", formatMoney(data.totalCents, data.currencyCode)))
         writeBytes(0x1B, 0x45, 0x00)
 
+        // 5) Payments
         for (p in data.payments) {
             writeLine(padColumns("Paid (${p.method})", formatMoney(p.amountCents, data.currencyCode)))
             if (p.changeGivenCents != null && p.changeGivenCents > 0L) {
@@ -173,6 +179,9 @@ class EscPosFormatter(widthMm: Int = 58) {
             }
         }
 
+        writeLine("-".repeat(columns))
+        // 6) Cashier Name & Footer
+        writeLine("Cashier: ${data.cashierName}".take(columns))
         writeLine("-".repeat(columns))
         writeBytes(0x1B, 0x61, 0x01)
         writeLine(data.footerText.take(columns))

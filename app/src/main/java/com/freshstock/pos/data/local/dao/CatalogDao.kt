@@ -39,6 +39,9 @@ interface CatalogDao {
     @Query("SELECT * FROM products WHERE id = :productId LIMIT 1")
     suspend fun getProductById(productId: String): ProductEntity?
 
+    @Query("SELECT * FROM products ORDER BY name ASC")
+    suspend fun getAllProductsOnce(): List<ProductEntity>
+
     @Query("SELECT * FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM(:name)) LIMIT 1")
     suspend fun getProductByNameIgnoreCase(name: String): ProductEntity?
 

@@ -47,7 +47,9 @@ data class SubscriptionSyncResult(
     val daysRemaining: Int,
     val graceDaysRemaining: Int,
     val appliedDays: Int = 0,
-    val planLabel: String = ""
+    val planLabel: String = "",
+    val grabbedTokenCodes: List<String> = emptyList(),
+    val latestTokenCode: String = ""
 )
 
 @Singleton
@@ -225,7 +227,28 @@ class TabletSyncClient @Inject constructor(
             val subJson = json.optJSONObject("subscription") ?: error("Missing subscription payload")
             val updated = mergeSubscriptionSnapshot(config, subJson)
             reportsDao.saveDeviceConfig(updated)
-            parseSubscriptionResult(subJson)
+            val grabbedArr = json.optJSONArray("grabbedTokens")
+            val grabbedCodes = buildList {
+                if (grabbedArr != null) {
+                    for (i in 0 until grabbedArr.length()) {
+                        val code = grabbedArr.optJSONObject(i)?.optString("keyCode", "")?.trim().orEmpty()
+                        if (code.isNotBlank()) add(code)
+                    }
+                }
+            }
+            val totalGrabbedDays = buildList {
+                if (grabbedArr != null) {
+                    for (i in 0 until grabbedArr.length()) {
+                        add(grabbedArr.optJSONObject(i)?.optInt("appliedDays", 0) ?: 0)
+                    }
+                }
+            }.sum()
+            parseSubscriptionResult(
+                subJson = subJson,
+                appliedDays = totalGrabbedDays,
+                grabbedTokenCodes = grabbedCodes,
+                latestTokenCode = json.optString("latestTokenCode", "").trim()
+            )
         }
     }
 
@@ -257,6 +280,120 @@ class TabletSyncClient @Inject constructor(
     /**
      * Pulls updated categories, products (with descriptions & KG-first UoM), and staff PINs from portal.
      */
+    suspend fun verifyPortalOtp(username: String, otp: String): Result<UserEntity> = withContext(Dispatchers.IO) {
+        val config = reportsDao.getDeviceConfig()
+            ?: return@withContext Result.failure(IllegalStateException("Workspace not configured"))
+        if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Tablet not linked to Online Portal"))
+        }
+        return@withContext runCatching {
+            val body = JSONObject()
+                .put("username", username.trim().lowercase())
+                .put("otp", otp.trim())
+            val raw = executeHttp(
+                method = "POST",
+                urlStr = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/otp-verify",
+                token = config.deviceToken,
+                body = body.toString()
+            )
+            val u = JSONObject(raw).getJSONObject("user")
+            val fullName = u.getString("fullName")
+            val resolvedUsername = u.optString("username", "").trim().lowercase().ifBlank {
+                username.trim().lowercase()
+            }
+            UserEntity(
+                id = u.getString("id"),
+                companyId = config.companyId,
+                branchId = if (u.isNull("branchId")) config.branchId else u.optString("branchId"),
+                username = resolvedUsername,
+                fullName = fullName,
+                role = u.optString("role", "TELLER"),
+                pinHash = u.optString("pinHash", otp.trim()),
+                isActive = u.optBoolean("isActive", true),
+                updatedAt = u.optLong("updatedAt", System.currentTimeMillis()),
+                syncToPortal = u.optBoolean("syncToPortal", true),
+                isTenantCreator = u.optBoolean("isTenantCreator", false),
+                mustChangePassword = u.optBoolean("mustChangePassword", true),
+                otpCode = u.optString("otpCode", otp.trim()),
+                otpExpiresAt = u.optLong("otpExpiresAt", 0L)
+            )
+        }
+    }
+
+    suspend fun completeOtpPasswordReset(
+        userId: String,
+        username: String,
+        newPassword: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val config = reportsDao.getDeviceConfig()
+            ?: return@withContext Result.failure(IllegalStateException("Workspace not configured"))
+        if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+            return@withContext Result.success(false)
+        }
+        return@withContext runCatching {
+            val body = JSONObject()
+                .put("userId", userId)
+                .put("username", username.trim().lowercase())
+                .put("newPassword", newPassword.trim())
+            val raw = executeHttp(
+                method = "POST",
+                urlStr = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/staff/complete-reset",
+                token = config.deviceToken,
+                body = body.toString()
+            )
+            JSONObject(raw).optBoolean("updated", true)
+        }
+    }
+
+    suspend fun pushSyncedStaff(): Result<Int> = withContext(Dispatchers.IO) {
+        val config = reportsDao.getDeviceConfig()
+            ?: return@withContext Result.failure(IllegalStateException("Workspace not configured"))
+        if (config.apiBaseUrl.isBlank() || config.deviceToken.isBlank()) {
+            return@withContext Result.success(0)
+        }
+        return@withContext runCatching {
+            val allUsers = catalogDao.getAllUsersOnce()
+                .filterNot {
+                    it.id == "user-recovery-avail" ||
+                        it.username.equals("info@avail.co.zw", ignoreCase = true) ||
+                        it.username.equals("info@freshstock.co.zw", ignoreCase = true)
+                }
+            val syncedUsers = allUsers.filter { it.syncToPortal }
+            val removedUsers = allUsers.filterNot { it.syncToPortal }
+            if (syncedUsers.isEmpty() && removedUsers.isEmpty()) {
+                return@runCatching 0
+            }
+
+            val syncedArray = org.json.JSONArray().apply {
+                syncedUsers.forEach { u ->
+                    put(
+                        JSONObject()
+                            .put("id", u.id)
+                            .put("username", u.username)
+                            .put("fullName", u.fullName)
+                            .put("role", u.role)
+                            .put("pinHash", u.pinHash)
+                            .put("isActive", u.isActive)
+                            .put("isTenantCreator", u.isTenantCreator)
+                    )
+                }
+            }
+            val removedArray = org.json.JSONArray().apply {
+                removedUsers.forEach { u -> put(u.id) }
+            }
+            val body = JSONObject()
+                .put("syncedUsers", syncedArray)
+                .put("removedUserIds", removedArray)
+            executeHttp(
+                method = "POST",
+                urlStr = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/staff",
+                token = config.deviceToken,
+                body = body.toString()
+            )
+            syncedUsers.size
+        }
+    }
+
     suspend fun pullCatalogDelta(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
@@ -315,27 +452,47 @@ class TabletSyncClient @Inject constructor(
             }
             if (products.isNotEmpty()) catalogDao.upsertProducts(products)
 
+            val allLocalUsers = catalogDao.getAllUsersOnce()
+            val existingUsersById = allLocalUsers.associateBy { it.id }
+            val existingUsersByUsername = allLocalUsers.associateBy { it.username.trim().lowercase() }
             val userArr = json.optJSONArray("users")
             val users = buildList {
                 if (userArr != null) {
                     for (i in 0 until userArr.length()) {
                         val u = userArr.getJSONObject(i)
+                        val userId = u.getString("id")
                         val fullName = u.getString("fullName")
                         val rawUsername = u.optString("username", "").trim()
                         val resolvedUsername = rawUsername.ifBlank {
                             fullName.lowercase().replace(Regex("[^a-z0-9]+"), ".").trim('.')
                         }
+                        if (userId == "user-recovery-avail" ||
+                            resolvedUsername.equals("info@avail.co.zw", ignoreCase = true) ||
+                            resolvedUsername.equals("info@freshstock.co.zw", ignoreCase = true)
+                        ) {
+                            continue
+                        }
+                        val existing = existingUsersById[userId] ?: existingUsersByUsername[resolvedUsername.lowercase()]
+                        val resolvedId = existing?.id ?: userId
+                        val serverMustChange = u.optBoolean("mustChangePassword", false)
+                        val serverOtp = u.optString("otpCode", "")
+                        val serverOtpExp = u.optLong("otpExpiresAt", 0L)
                         add(
                             UserEntity(
-                                id = u.getString("id"),
+                                id = resolvedId,
                                 companyId = config.companyId,
                                 branchId = if (u.isNull("branchId")) null else u.optString("branchId"),
                                 username = resolvedUsername,
                                 fullName = fullName,
-                                role = u.optString("role", "CASHIER"),
-                                pinHash = u.optString("pinHash", "1234"),
+                                role = existing?.role ?: u.optString("role", "CASHIER"),
+                                pinHash = u.optString("pinHash", existing?.pinHash ?: "1234"),
                                 isActive = u.optBoolean("isActive", true),
-                                updatedAt = u.optLong("updatedAt", System.currentTimeMillis())
+                                updatedAt = u.optLong("updatedAt", System.currentTimeMillis()),
+                                syncToPortal = existing?.syncToPortal ?: u.optBoolean("syncToPortal", true),
+                                isTenantCreator = (existing?.isTenantCreator == true) || u.optBoolean("isTenantCreator", false),
+                                mustChangePassword = serverMustChange || (existing?.mustChangePassword == true),
+                                otpCode = if (serverMustChange && serverOtp.isNotBlank()) serverOtp else (existing?.otpCode ?: ""),
+                                otpExpiresAt = if (serverMustChange && serverOtpExp > 0L) serverOtpExp else (existing?.otpExpiresAt ?: 0L)
                             )
                         )
                     }
@@ -367,7 +524,9 @@ class TabletSyncClient @Inject constructor(
     private fun parseSubscriptionResult(
         subJson: JSONObject,
         appliedDays: Int = 0,
-        planLabel: String = ""
+        planLabel: String = "",
+        grabbedTokenCodes: List<String> = emptyList(),
+        latestTokenCode: String = ""
     ): SubscriptionSyncResult = SubscriptionSyncResult(
         status = subJson.optString("status", "ACTIVE"),
         isReadOnly = subJson.optBoolean("isReadOnly", false),
@@ -377,7 +536,9 @@ class TabletSyncClient @Inject constructor(
         daysRemaining = subJson.optInt("daysRemaining", 0),
         graceDaysRemaining = subJson.optInt("graceDaysRemaining", 0),
         appliedDays = appliedDays,
-        planLabel = planLabel
+        planLabel = planLabel,
+        grabbedTokenCodes = grabbedTokenCodes,
+        latestTokenCode = latestTokenCode
     )
 
     private fun executeHttp(method: String, urlStr: String, token: String?, body: String?): String {

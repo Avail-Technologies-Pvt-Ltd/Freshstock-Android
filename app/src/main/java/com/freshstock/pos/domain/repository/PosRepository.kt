@@ -38,6 +38,7 @@ import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.EscPosFormatter
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.ReceiptLinePrintData
+import com.freshstock.pos.printing.ReceiptLogoEncoder
 import com.freshstock.pos.printing.ReceiptPrintData
 import com.freshstock.pos.printing.ReorderPrintItemData
 import com.freshstock.pos.printing.StockReconcileItemData
@@ -59,7 +60,8 @@ data class SupplierInvoiceLineDraft(
     val inputUomCode: String,
     val factorToBase: Long,
     val unitCostPerInputCents: Long,
-    val expiryDate: Long? = null
+    val expiryDate: Long? = null,
+    val sellPriceCents: Long? = null
 )
 
 data class PosCartLineDraft(
@@ -178,6 +180,16 @@ class PosRepository @Inject constructor(
 
             val product = if (!line.productId.isNullOrBlank()) {
                 catalogDao.getProductById(line.productId)
+                    ?.let { existingProd ->
+                        val nextSell = line.sellPriceCents?.coerceAtLeast(0L)
+                        if (nextSell != null && nextSell != existingProd.sellPriceCents) {
+                            existingProd.copy(sellPriceCents = nextSell, updatedAt = now).also {
+                                catalogDao.upsertProduct(it)
+                            }
+                        } else {
+                            existingProd
+                        }
+                    }
                     ?: error("Product ${line.productId} not found")
             } else {
                 val cleanProdName = line.newProductName?.trim().orEmpty()
@@ -198,7 +210,7 @@ class PosRepository @Inject constructor(
                             name = cleanProdName,
                             description = "Created from receiving invoice $invoiceNumber",
                             baseUom = line.newProductBaseUom.uppercase(),
-                            sellPriceCents = 0L,
+                            sellPriceCents = line.sellPriceCents?.coerceAtLeast(0L) ?: 0L,
                             taxRateBps = 0,
                             lowStockBaseQty = 0L,
                             reorderBaseQty = 0L,
@@ -527,7 +539,8 @@ class PosRepository @Inject constructor(
                 taxCents = CurrencyConverter.toDisplayCents(taxTotalCents, exchangeRate),
                 totalCents = displayTotalCents,
                 payments = displayPayments,
-                footerText = config.receiptFooter
+                footerText = config.receiptFooter,
+                logoRasterEscPos = ReceiptLogoEncoder.encodeEscPosLogo(config.logoPath, config.printerWidthMm)
             )
         )
 
@@ -645,6 +658,9 @@ class PosRepository @Inject constructor(
         val testData = ReceiptPrintData(
             companyName = config.companyName,
             branchName = config.branchName,
+            phone = config.phone,
+            branchAddress = config.branchAddress,
+            taxNumber = config.taxNumber,
             receiptNumber = "${config.branchCode}-${config.terminalCode}-TEST",
             cashierName = "Printer Test",
             soldAtMillis = now,
@@ -659,7 +675,8 @@ class PosRepository @Inject constructor(
             payments = listOf(
                 PaymentEntity("test-pay", "test-sale", "CASH", 1000L, 1000L, 0L, null, now)
             ),
-            footerText = config.receiptFooter
+            footerText = config.receiptFooter,
+            logoRasterEscPos = ReceiptLogoEncoder.encodeEscPosLogo(config.logoPath, config.printerWidthMm)
         )
         reportsDao.insertPrintJob(
             PrintJobEntity(
@@ -910,6 +927,11 @@ class PosRepository @Inject constructor(
                 receiptFooter = receiptFooter.trim()
             )
         )
+    }
+
+    suspend fun updateCompanyLogo(logoPath: String) = db.withTransaction {
+        val existing = reportsDao.getDeviceConfig() ?: error("Device not configured")
+        reportsDao.saveDeviceConfig(existing.copy(logoPath = logoPath))
     }
 
     suspend fun applyMassPriceUpdates(updates: List<Pair<String, Long>>) = db.withTransaction {
@@ -1167,11 +1189,11 @@ class PosRepository @Inject constructor(
         amountCents: Long,
         method: String,
         reference: String,
-        userId: String
+        userId: String,
+        paidAt: Long = System.currentTimeMillis()
     ) = db.withTransaction {
         require(amountCents > 0L) { "Payment amount must be positive" }
         val inv = inventoryDao.getInvoiceById(invoiceId) ?: error("Invoice not found")
-        val now = System.currentTimeMillis()
         inventoryDao.insertSupplierPayment(
             SupplierPaymentEntity(
                 id = UUID.randomUUID().toString(),
@@ -1179,7 +1201,7 @@ class PosRepository @Inject constructor(
                 amountCents = amountCents,
                 method = method,
                 reference = reference.trim(),
-                paidAt = now,
+                paidAt = paidAt,
                 createdBy = userId
             )
         )
@@ -1753,7 +1775,8 @@ class PosRepository @Inject constructor(
         recurrenceFrequency: String,
         recurrenceIntervalDays: Int,
         autoMarkPaid: Boolean,
-        userId: String
+        userId: String,
+        paidAt: Long = expenseDate
     ): ExpenseEntity = db.withTransaction {
         val config = reportsDao.getDeviceConfig() ?: error("Device not configured")
         val cleanItem = item.trim()
@@ -1816,7 +1839,7 @@ class PosRepository @Inject constructor(
                     amountCents = clampedPaid,
                     method = paymentMethod.uppercase(),
                     reference = paymentReference.trim(),
-                    paidAt = now,
+                    paidAt = paidAt,
                     createdBy = userId
                 )
             )
@@ -1829,7 +1852,8 @@ class PosRepository @Inject constructor(
         amountCents: Long,
         method: String,
         reference: String,
-        userId: String
+        userId: String,
+        paidAt: Long = System.currentTimeMillis()
     ) = db.withTransaction {
         require(amountCents > 0L) { "Payment amount must be positive" }
         val exp = expenseDao.getExpenseById(expenseId) ?: error("Expense not found")
@@ -1841,7 +1865,7 @@ class PosRepository @Inject constructor(
                 amountCents = amountCents,
                 method = method.uppercase(),
                 reference = reference.trim(),
-                paidAt = now,
+                paidAt = paidAt,
                 createdBy = userId
             )
         )

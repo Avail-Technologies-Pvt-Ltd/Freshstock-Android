@@ -77,6 +77,7 @@ import com.freshstock.pos.data.local.entity.SupplierInvoiceItemEntity
 import com.freshstock.pos.data.local.entity.SupplierPaymentEntity
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
+import com.freshstock.pos.ui.components.FreshDatePickerField
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
@@ -93,7 +94,8 @@ private data class UiInvoiceLine(
     val uomCode: String,
     val factorToBase: Long,
     val unitCostPerInputCents: Long,
-    val expiryDate: Long?
+    val expiryDate: Long?,
+    val sellPriceCents: Long? = null
 ) {
     val displayName: String
         get() = product?.name ?: (pendingProductName?.trim()?.takeIf { it.isNotBlank() } ?: "Unnamed Product")
@@ -131,9 +133,11 @@ fun SupplierIntakePane(
         paymentReference: String,
         discountCents: Long
     ) -> Unit,
-    onAddFollowUpPayment: (invoiceId: String, amountCents: Long, method: String, reference: String) -> Unit,
+    onAddFollowUpPayment: (invoiceId: String, amountCents: Long, method: String, reference: String, paidAt: Long) -> Unit,
     onAddSupplier: (name: String, phone: String, notes: String) -> Unit,
-    onRecordSpoilage: (productId: String, lossGramsOrMilli: Long, reason: String) -> Unit
+    onRecordSpoilage: (productId: String, lossGramsOrMilli: Long, reason: String) -> Unit,
+    openReceiveModalSignal: Boolean = false,
+    onConsumeReceiveModalSignal: () -> Unit = {}
 ) {
     val dynamicUoms = remember(massUnits) {
         val active = massUnits.filter { it.isActive }.map {
@@ -145,6 +149,12 @@ fun SupplierIntakePane(
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf("ALL") }
     var showReceiveModal by remember { mutableStateOf(false) }
+    LaunchedEffect(openReceiveModalSignal) {
+        if (openReceiveModalSignal) {
+            showReceiveModal = true
+            onConsumeReceiveModalSignal()
+        }
+    }
     var showNewSupplierDialog by remember { mutableStateOf(false) }
     var spoilageTargetProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var inspectingInvoice by remember { mutableStateOf<SupplierInvoiceEntity?>(null) }
@@ -460,6 +470,7 @@ fun SupplierIntakePane(
         var amtText by remember { mutableStateOf("%.2f".format(Locale.US, balanceCents / 100.0)) }
         var method by remember { mutableStateOf("CASH") }
         var refText by remember { mutableStateOf("PAY-${inv.invoiceNumber}-2") }
+        var paidAtMillis by remember(inv.id) { mutableStateOf(System.currentTimeMillis()) }
         AlertDialog(
             onDismissRequest = { payInvoiceTarget = null },
             title = { Text("Record Payment - ${inv.invoiceNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
@@ -480,6 +491,12 @@ fun SupplierIntakePane(
                             FilterChip(selected = method == code, onClick = { method = code }, label = { Text(label) })
                         }
                     }
+                    FreshDatePickerField(
+                        label = "Payment Date",
+                        dateMillis = paidAtMillis,
+                        onDateSelected = { paidAtMillis = it },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(value = amtText, onValueChange = { amtText = it }, label = { Text("Amount ($currencyCode) - partial or full") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     OutlinedTextField(value = refText, onValueChange = { refText = it }, label = { Text("Reference") }, singleLine = true)
                 }
@@ -490,7 +507,7 @@ fun SupplierIntakePane(
                     enabled = cents > 0L,
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
-                        onAddFollowUpPayment(inv.id, cents, method, refText)
+                        onAddFollowUpPayment(inv.id, cents, method, refText, paidAtMillis)
                         payInvoiceTarget = null
                     }
                 ) { Text("Save Payment") }
@@ -823,6 +840,9 @@ private fun ReceiveInvoiceModal(
     var unitCostInput by remember {
         mutableStateOf("%.2f".format(Locale.US, ((products.firstOrNull()?.sellPriceCents ?: 0L) * 0.65) / 100.0))
     }
+    var sellPriceInput by remember {
+        mutableStateOf("%.2f".format(Locale.US, (products.firstOrNull()?.sellPriceCents ?: 0L) / 100.0))
+    }
     var expiryDaysInput by remember { mutableStateOf("14") }
 
     // Prefill default line item matching product UOM so user can immediately add more or review right away
@@ -839,7 +859,8 @@ private fun ReceiveInvoiceModal(
                         uomCode = initialUom.code,
                         factorToBase = initialUom.factorToBase,
                         unitCostPerInputCents = estCostCents,
-                        expiryDate = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(14)
+                        expiryDate = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(14),
+                        sellPriceCents = p.sellPriceCents
                     )
                 )
             }
@@ -1012,6 +1033,7 @@ private fun ReceiveInvoiceModal(
                                             qtyInput = "10"
                                         }
                                         unitCostInput = "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)
+                                        sellPriceInput = "%.2f".format(Locale.US, prod.sellPriceCents / 100.0)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1044,7 +1066,16 @@ private fun ReceiveInvoiceModal(
                                         label = { Text("Cost/${selectedUom.code}") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                         singleLine = true,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(0.95f)
+                                    )
+                                    val targetSellUom = selectedProduct?.baseUom ?: if (selectedUom.code == "PIECE") "PIECE" else "KG"
+                                    OutlinedTextField(
+                                        value = sellPriceInput,
+                                        onValueChange = { sellPriceInput = it },
+                                        label = { Text("Sell/$targetSellUom") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(0.95f)
                                     )
                                     OutlinedTextField(
                                         value = expiryDaysInput,
@@ -1052,7 +1083,7 @@ private fun ReceiveInvoiceModal(
                                         label = { Text("Exp(d)") },
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         singleLine = true,
-                                        modifier = Modifier.width(86.dp)
+                                        modifier = Modifier.width(82.dp)
                                     )
                                     val canAddLine = selectedProduct != null || typedProductName.trim().isNotBlank()
                                     Button(
@@ -1065,6 +1096,10 @@ private fun ReceiveInvoiceModal(
                                             val inferredBaseUom = prod?.baseUom ?: if (selectedUom.code == "PIECE") "PIECE" else "KG"
                                             val qtyMilli = ((qtyInput.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
                                             val costCents = ((unitCostInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
+                                            val parsedSellCents = sellPriceInput.toDoubleOrNull()
+                                                ?.let { (it * 100.0).roundToLong() }
+                                                ?.takeIf { it > 0L }
+                                                ?: prod?.sellPriceCents
                                             val days = expiryDaysInput.toLongOrNull()
                                             val expMs = days?.let { System.currentTimeMillis() + TimeUnit.DAYS.toMillis(it) }
                                             if (qtyMilli > 0L && costCents >= 0L) {
@@ -1077,7 +1112,8 @@ private fun ReceiveInvoiceModal(
                                                         uomCode = selectedUom.code,
                                                         factorToBase = selectedUom.factorToBase,
                                                         unitCostPerInputCents = costCents,
-                                                        expiryDate = expMs
+                                                        expiryDate = expMs,
+                                                        sellPriceCents = parsedSellCents
                                                     )
                                                 )
                                             }
@@ -1099,8 +1135,11 @@ private fun ReceiveInvoiceModal(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        val sellSummary = line.sellPriceCents?.let {
+                                            " | Sell: $currencyCode %.2f/${line.baseUom}".format(Locale.US, it / 100.0)
+                                        } ?: ""
                                         Text(
-                                            "${idx + 1}. ${line.displayName}${if (line.isNewProduct) " [NEW]" else ""} - ${if (line.baseUom.equals("PIECE", true)) UomConverter.formatBaseQty(baseQty, "PIECE") else "${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} (${UomConverter.formatBaseQty(baseQty, line.baseUom)})"} @ $currencyCode %.2f".format(Locale.US, line.unitCostPerInputCents / 100.0),
+                                            "${idx + 1}. ${line.displayName}${if (line.isNewProduct) " [NEW]" else ""} - ${if (line.baseUom.equals("PIECE", true)) UomConverter.formatBaseQty(baseQty, "PIECE") else "${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} (${UomConverter.formatBaseQty(baseQty, line.baseUom)})"} @ $currencyCode ${"%.2f".format(Locale.US, line.unitCostPerInputCents / 100.0)}$sellSummary",
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -1224,8 +1263,11 @@ private fun ReceiveInvoiceModal(
                                                     }
                                                 }
                                             }
+                                            val reviewSellTag = line.sellPriceCents?.let {
+                                                " | Sell: $currencyCode %.2f/${line.baseUom}".format(Locale.US, it / 100.0)
+                                            } ?: ""
                                             Text(
-                                                "${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} -> ${UomConverter.formatBaseQty(baseQty, line.baseUom)} @ $currencyCode %.2f".format(Locale.US, line.unitCostPerInputCents / 100.0),
+                                                "${"%.3f".format(Locale.US, line.qtyMilli / 1000.0)} ${line.uomCode} -> ${UomConverter.formatBaseQty(baseQty, line.baseUom)} @ $currencyCode ${"%.2f".format(Locale.US, line.unitCostPerInputCents / 100.0)}$reviewSellTag",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = FreshStockColors.TextSecondary
                                             )
@@ -1244,6 +1286,9 @@ private fun ReceiveInvoiceModal(
                                     }
                                     var editUomMenuOpen by remember { mutableStateOf(false) }
                                     var editCost by remember(line) { mutableStateOf("%.2f".format(Locale.US, line.unitCostPerInputCents / 100.0)) }
+                                    var editSellPrice by remember(line) {
+                                        mutableStateOf("%.2f".format(Locale.US, (line.sellPriceCents ?: line.product?.sellPriceCents ?: 0L) / 100.0))
+                                    }
                                     val defaultExpDays = remember(line.expiryDate) {
                                         line.expiryDate?.let { ((it - System.currentTimeMillis()) / TimeUnit.DAYS.toMillis(1)).coerceAtLeast(1L).toString() } ?: ""
                                     }
@@ -1284,6 +1329,7 @@ private fun ReceiveInvoiceModal(
                                                 editProductName = prod.name
                                                 editUom = defaultUomForProduct(prod)
                                                 editCost = "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)
+                                                editSellPrice = "%.2f".format(Locale.US, prod.sellPriceCents / 100.0)
                                             },
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1315,7 +1361,16 @@ private fun ReceiveInvoiceModal(
                                                 label = { Text("Cost/${editUom.code}") },
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                 singleLine = true,
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier.weight(0.95f)
+                                            )
+                                            val editSellUom = editProduct?.baseUom ?: if (editUom.code == "PIECE") "PIECE" else "KG"
+                                            OutlinedTextField(
+                                                value = editSellPrice,
+                                                onValueChange = { editSellPrice = it },
+                                                label = { Text("Sell/$editSellUom") },
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                singleLine = true,
+                                                modifier = Modifier.weight(0.95f)
                                             )
                                             OutlinedTextField(
                                                 value = editExpDays,
@@ -1323,7 +1378,7 @@ private fun ReceiveInvoiceModal(
                                                 label = { Text("Exp(d)") },
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                 singleLine = true,
-                                                modifier = Modifier.width(86.dp)
+                                                modifier = Modifier.width(82.dp)
                                             )
                                         }
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1348,6 +1403,10 @@ private fun ReceiveInvoiceModal(
                                                             System.currentTimeMillis() + TimeUnit.DAYS.toMillis(it)
                                                         }
                                                         val resolvedBaseUom = editProduct?.baseUom ?: if (editUom.code == "PIECE") "PIECE" else "KG"
+                                                        val parsedSellCents = editSellPrice.toDoubleOrNull()
+                                                            ?.let { (it * 100.0).roundToLong() }
+                                                            ?.takeIf { it > 0L }
+                                                            ?: editProduct?.sellPriceCents
                                                         draftLines[idx] = UiInvoiceLine(
                                                             product = editProduct,
                                                             pendingProductName = if (editProduct == null) editProductName.trim() else null,
@@ -1356,7 +1415,8 @@ private fun ReceiveInvoiceModal(
                                                             uomCode = editUom.code,
                                                             factorToBase = editUom.factorToBase,
                                                             unitCostPerInputCents = parsedCost,
-                                                            expiryDate = expMs
+                                                            expiryDate = expMs,
+                                                            sellPriceCents = parsedSellCents
                                                         )
                                                         editingReviewIndex = null
                                                     }
@@ -1408,7 +1468,8 @@ private fun ReceiveInvoiceModal(
                                         inputUomCode = it.uomCode,
                                         factorToBase = it.factorToBase,
                                         unitCostPerInputCents = it.unitCostPerInputCents,
-                                        expiryDate = it.expiryDate
+                                        expiryDate = it.expiryDate,
+                                        sellPriceCents = it.sellPriceCents
                                     )
                                 }
                                 onCommit(supId, newSupName, invoiceNumber, drafts, "", 0L, "UNPAID", "", discountCents)

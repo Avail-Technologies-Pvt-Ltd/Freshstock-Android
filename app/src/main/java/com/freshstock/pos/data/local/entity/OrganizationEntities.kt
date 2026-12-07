@@ -32,7 +32,8 @@ data class DeviceConfigEntity(
     @ColumnInfo(name = "subscription_ends_at") val subscriptionEndsAt: Long = 0L,
     @ColumnInfo(name = "grace_period_days") val gracePeriodDays: Int = 30,
     @ColumnInfo(name = "last_portal_ping_at") val lastPortalPingAt: Long? = null,
-    @ColumnInfo(name = "portal_registered") val portalRegistered: Boolean = false
+    @ColumnInfo(name = "portal_registered") val portalRegistered: Boolean = false,
+    @ColumnInfo(name = "logo_path", defaultValue = "") val logoPath: String = ""
 )
 
 @Entity(
@@ -48,5 +49,10 @@ data class UserEntity(
     val role: String, // SYSTEM_ADMIN | OWNER | BRANCH_MANAGER | SUPERVISOR | TELLER
     @ColumnInfo(name = "pin_hash") val pinHash: String,
     @ColumnInfo(name = "is_active") val isActive: Boolean = true,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "sync_to_portal", defaultValue = "0") val syncToPortal: Boolean = false,
+    @ColumnInfo(name = "is_tenant_creator", defaultValue = "0") val isTenantCreator: Boolean = false,
+    @ColumnInfo(name = "must_change_password", defaultValue = "0") val mustChangePassword: Boolean = false,
+    @ColumnInfo(name = "otp_code", defaultValue = "") val otpCode: String = "",
+    @ColumnInfo(name = "otp_expires_at", defaultValue = "0") val otpExpiresAt: Long = 0L
 )

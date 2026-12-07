@@ -103,7 +103,8 @@ fun ProductsManagementPane(
     ) -> Unit,
     onSaveCategory: (existingId: String?, name: String, sortOrder: Int?) -> Unit,
     onDeleteCategory: (categoryId: String) -> Unit,
-    onPrintProductLabel: (ProductLabelPrintData) -> Unit
+    onPrintProductLabel: (ProductLabelPrintData) -> Unit,
+    onReceiveStock: (() -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
@@ -171,6 +172,15 @@ fun ProductsManagementPane(
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("CSV", maxLines = 1, softWrap = false)
+                    }
+                    if (onReceiveStock != null) {
+                        Button(
+                            onClick = onReceiveStock,
+                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
+                            shape = ContinuousRoundedCornerShape(12.dp)
+                        ) {
+                            Text("Receive Stock", maxLines = 1, softWrap = false)
+                        }
                     }
                     Button(
                         onClick = { showCreateProduct = true },

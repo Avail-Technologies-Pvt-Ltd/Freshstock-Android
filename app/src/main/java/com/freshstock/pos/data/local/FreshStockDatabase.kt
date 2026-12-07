@@ -97,7 +97,7 @@ abstract class FreshStockDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "freshstock_pos.db"
-        const val CURRENT_SCHEMA_VERSION = 7
+        const val CURRENT_SCHEMA_VERSION = 10
 
         /**
          * Builds the Room database safely:
@@ -557,13 +557,49 @@ object DatabaseMigrations {
         }
     }
 
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE users ADD COLUMN sync_to_portal INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE users ADD COLUMN is_tenant_creator INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                """
+                UPDATE users
+                SET is_tenant_creator = 1, sync_to_portal = 1
+                WHERE id = (
+                    SELECT id FROM users
+                    WHERE role = 'OWNER' AND id LIKE 'user-owner-%'
+                    ORDER BY CASE WHEN id = 'user-owner-1' THEN 1 ELSE 0 END ASC, updated_at ASC
+                    LIMIT 1
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE users ADD COLUMN otp_code TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE users ADD COLUMN otp_expires_at INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE device_config ADD COLUMN logo_path TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
         MIGRATION_3_4,
         MIGRATION_4_5,
         MIGRATION_5_6,
-        MIGRATION_6_7
+        MIGRATION_6_7,
+        MIGRATION_7_8,
+        MIGRATION_8_9,
+        MIGRATION_9_10
     )
 }
 
