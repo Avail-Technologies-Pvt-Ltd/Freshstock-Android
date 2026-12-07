@@ -54,7 +54,6 @@ import com.freshstock.pos.data.local.entity.SaleEntity
 import com.freshstock.pos.domain.fifo.MeatProfitCalculator
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
-import com.freshstock.pos.domain.subscription.SubscriptionStatus
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.components.AlertsChartTableCard
 import com.freshstock.pos.ui.components.FreshAlertItem
@@ -169,49 +168,6 @@ fun DashboardPane(
                     Icon(Icons.Rounded.PointOfSale, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Open POS", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-            }
-        }
-
-        // Subscription Status Strip
-        val expDateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
-        val (subCardBg, subCardFg, subCardMsg) = when (subscriptionSnapshot.status) {
-            SubscriptionStatus.ACTIVE -> Triple(
-                FreshStockColors.GreenSoft,
-                FreshStockColors.GreenPrimary,
-                "Subscription Active • Expires ${expDateFmt.format(Date(subscriptionSnapshot.expiresAtMs))} (${subscriptionSnapshot.daysRemaining} day(s) left)"
-            )
-            SubscriptionStatus.GRACE -> Triple(
-                FreshStockColors.WarningSoft,
-                FreshStockColors.WarningAmber,
-                "Subscription Expired - 1-Month Grace Period Active • ${subscriptionSnapshot.graceDaysRemaining} day(s) before Read-Only (Grace ends ${expDateFmt.format(Date(subscriptionSnapshot.graceEndsAtMs))})"
-            )
-            SubscriptionStatus.READ_ONLY -> Triple(
-                FreshStockColors.ErrorSoft,
-                FreshStockColors.ErrorRed,
-                "Read-Only Mode - Subscription & 1-month grace window ended on ${expDateFmt.format(Date(subscriptionSnapshot.graceEndsAtMs))}. Ping Portal or activate a token key."
-            )
-        }
-        Surface(
-            color = subCardBg,
-            shape = ContinuousRoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, subCardFg.copy(alpha = 0.3f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = subCardMsg,
-                    color = FreshStockColors.NavyDark,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).padding(end = 10.dp)
-                )
-                OutlinedButton(onClick = onOpenSubscriptionSettings) {
-                    Text(if (subscriptionSnapshot.status == SubscriptionStatus.ACTIVE) "License Details" else "Renew / Sync")
                 }
             }
         }

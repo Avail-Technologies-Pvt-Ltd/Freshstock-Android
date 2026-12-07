@@ -515,6 +515,16 @@ private fun PrinterProfileDialog(
     )
 }
 
+internal fun subscriptionSettingsBadgeLabel(sub: SubscriptionSnapshot): String = when (sub.status) {
+    SubscriptionStatus.ACTIVE -> if (sub.daysRemaining < 4) {
+        "EXPIRING SOON (${sub.daysRemaining}d left)"
+    } else {
+        "ACTIVE"
+    }
+    SubscriptionStatus.GRACE -> "1-MO GRACE (${sub.graceDaysRemaining}d left)"
+    SubscriptionStatus.READ_ONLY -> "READ-ONLY LOCKED"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PortalConfigSection(
@@ -565,22 +575,15 @@ fun PortalConfigSection(
             )
 
             if (deviceConfig != null) {
-                val (subBg, subFg, subLabel) = when (subscriptionSnapshot.status) {
-                    SubscriptionStatus.ACTIVE -> Triple(
-                        FreshStockColors.GreenSoft,
-                        FreshStockColors.GreenPrimary,
-                        "ACTIVE (${subscriptionSnapshot.daysRemaining}d left)"
-                    )
-                    SubscriptionStatus.GRACE -> Triple(
-                        FreshStockColors.WarningSoft,
-                        FreshStockColors.WarningAmber,
-                        "1-MO GRACE (${subscriptionSnapshot.graceDaysRemaining}d left)"
-                    )
-                    SubscriptionStatus.READ_ONLY -> Triple(
-                        FreshStockColors.ErrorSoft,
-                        FreshStockColors.ErrorRed,
-                        "READ-ONLY LOCKED"
-                    )
+                val subLabel = subscriptionSettingsBadgeLabel(subscriptionSnapshot)
+                val (subBg, subFg) = when (subscriptionSnapshot.status) {
+                    SubscriptionStatus.ACTIVE -> if (subscriptionSnapshot.daysRemaining < 4) {
+                        FreshStockColors.WarningSoft to FreshStockColors.WarningAmber
+                    } else {
+                        FreshStockColors.GreenSoft to FreshStockColors.GreenPrimary
+                    }
+                    SubscriptionStatus.GRACE -> FreshStockColors.WarningSoft to FreshStockColors.WarningAmber
+                    SubscriptionStatus.READ_ONLY -> FreshStockColors.ErrorSoft to FreshStockColors.ErrorRed
                 }
 
                 Surface(

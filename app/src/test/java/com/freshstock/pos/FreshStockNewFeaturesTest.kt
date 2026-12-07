@@ -22,6 +22,7 @@ import com.freshstock.pos.ui.canManageAccountPortalSync
 import com.freshstock.pos.ui.friendlyErrorMessage
 import com.freshstock.pos.ui.isOtpCredentialValid
 import com.freshstock.pos.ui.shouldShowSubscriptionNavPill
+import com.freshstock.pos.ui.screens.subscriptionSettingsBadgeLabel
 import com.freshstock.pos.ui.components.AlertKind
 import com.freshstock.pos.ui.components.buildFreshAlerts
 import com.freshstock.pos.ui.components.formatAlertsForWhatsApp
@@ -475,5 +476,80 @@ class FreshStockNewFeaturesTest {
         )
         assertTrue(monthEscPos.contains("MONTH-END SUMMARY REPORT"))
         assertTrue(monthEscPos.contains("Period: 2026-12"))
+    }
+
+    @Test
+    fun settingsSubscriptionBadgeShowsRemainingDaysOnlyWhenExpiringSoon() {
+        val now = 1_765_000_000_000L
+        assertEquals(
+            "ACTIVE",
+            subscriptionSettingsBadgeLabel(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.ACTIVE,
+                    isReadOnly = false,
+                    expiresAtMs = now + TimeUnit.DAYS.toMillis(20),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(50),
+                    gracePeriodDays = 30,
+                    daysRemaining = 20,
+                    graceDaysRemaining = 30
+                )
+            )
+        )
+        assertEquals(
+            "ACTIVE",
+            subscriptionSettingsBadgeLabel(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.ACTIVE,
+                    isReadOnly = false,
+                    expiresAtMs = now + TimeUnit.DAYS.toMillis(4),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(34),
+                    gracePeriodDays = 30,
+                    daysRemaining = 4,
+                    graceDaysRemaining = 30
+                )
+            )
+        )
+        assertEquals(
+            "EXPIRING SOON (3d left)",
+            subscriptionSettingsBadgeLabel(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.ACTIVE,
+                    isReadOnly = false,
+                    expiresAtMs = now + TimeUnit.DAYS.toMillis(3),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(33),
+                    gracePeriodDays = 30,
+                    daysRemaining = 3,
+                    graceDaysRemaining = 30
+                )
+            )
+        )
+        assertEquals(
+            "1-MO GRACE (15d left)",
+            subscriptionSettingsBadgeLabel(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.GRACE,
+                    isReadOnly = false,
+                    expiresAtMs = now - TimeUnit.DAYS.toMillis(15),
+                    graceEndsAtMs = now + TimeUnit.DAYS.toMillis(15),
+                    gracePeriodDays = 30,
+                    daysRemaining = 0,
+                    graceDaysRemaining = 15
+                )
+            )
+        )
+        assertEquals(
+            "READ-ONLY LOCKED",
+            subscriptionSettingsBadgeLabel(
+                SubscriptionSnapshot(
+                    status = SubscriptionStatus.READ_ONLY,
+                    isReadOnly = true,
+                    expiresAtMs = now - TimeUnit.DAYS.toMillis(40),
+                    graceEndsAtMs = now - TimeUnit.DAYS.toMillis(10),
+                    gracePeriodDays = 30,
+                    daysRemaining = 0,
+                    graceDaysRemaining = 0
+                )
+            )
+        )
     }
 }
