@@ -65,9 +65,11 @@ import com.freshstock.pos.data.local.entity.ExpenseEntity
 import com.freshstock.pos.data.local.entity.ExpensePaymentEntity
 import com.freshstock.pos.ui.components.FreshDatePickerField
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.SearchablePickerField
 import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
@@ -449,13 +451,15 @@ fun ExpensesPane(
     }
 
     inspectingExpense?.let { exp ->
+        val drafts = LocalModalDrafts.current
+        val recPrefix = "expense_recurrence:${exp.id}:"
         val pays = paymentsByExpense[exp.id].orEmpty()
         val balanceCents = (exp.totalAmountCents - exp.amountPaidCents).coerceAtLeast(0L)
-        var recEnabled by remember(exp) { mutableStateOf(exp.isRecurring) }
-        var recFreq by remember(exp) { mutableStateOf(exp.recurrenceFrequency.ifBlank { "MONTHLY" }.let { if (it == "NONE") "MONTHLY" else it }) }
-        var recDays by remember(exp) { mutableStateOf(exp.recurrenceIntervalDays.toString()) }
-        var autoPaid by remember(exp) { mutableStateOf(exp.autoMarkPaid) }
-        var defMethod by remember(exp) { mutableStateOf(exp.defaultPaymentMethod.ifBlank { "CASH" }) }
+        var recEnabled by rememberModalDraft("${recPrefix}enabled") { exp.isRecurring }
+        var recFreq by rememberModalDraft("${recPrefix}freq") { exp.recurrenceFrequency.ifBlank { "MONTHLY" }.let { if (it == "NONE") "MONTHLY" else it } }
+        var recDays by rememberModalDraft("${recPrefix}days") { exp.recurrenceIntervalDays.toString() }
+        var autoPaid by rememberModalDraft("${recPrefix}autoPaid") { exp.autoMarkPaid }
+        var defMethod by rememberModalDraft("${recPrefix}method") { exp.defaultPaymentMethod.ifBlank { "CASH" } }
 
         AlertDialog(
             onDismissRequest = { inspectingExpense = null },
@@ -528,6 +532,7 @@ fun ExpensesPane(
                                 autoPaid,
                                 defMethod
                             )
+                            drafts.clearPrefix(recPrefix)
                             inspectingExpense = null
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -554,11 +559,13 @@ fun ExpensesPane(
     }
 
     payExpenseTarget?.let { exp ->
+        val drafts = LocalModalDrafts.current
+        val payPrefix = "pay_expense:${exp.id}:"
         val balanceCents = (exp.totalAmountCents - exp.amountPaidCents).coerceAtLeast(0L)
-        var amtText by remember { mutableStateOf("%.2f".format(Locale.US, balanceCents / 100.0)) }
-        var method by remember { mutableStateOf(exp.defaultPaymentMethod.ifBlank { "CASH" }) }
-        var refText by remember { mutableStateOf("") }
-        var paidAtMillis by remember(exp.id) { mutableStateOf(System.currentTimeMillis()) }
+        var amtText by rememberModalDraft("${payPrefix}amt") { "%.2f".format(Locale.US, balanceCents / 100.0) }
+        var method by rememberModalDraft("${payPrefix}method") { exp.defaultPaymentMethod.ifBlank { "CASH" } }
+        var refText by rememberModalDraft("${payPrefix}ref") { "" }
+        var paidAtMillis by rememberModalDraft("${payPrefix}date") { System.currentTimeMillis() }
         AlertDialog(
             onDismissRequest = { payExpenseTarget = null },
             title = { Text("Pay Expense - ${exp.item}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
@@ -607,6 +614,7 @@ fun ExpensesPane(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         onAddExpensePayment(exp.id, cents, method, refText, paidAtMillis)
+                        drafts.clearPrefix(payPrefix)
                         payExpenseTarget = null
                     }
                 ) { Text("Save Payment") }
@@ -639,25 +647,27 @@ private fun AddExpenseModal(
         paidAt: Long
     ) -> Unit
 ) {
-    var selectedCategory by remember { mutableStateOf<ExpenseCategoryEntity?>(categories.firstOrNull()) }
-    var typedCategoryName by remember { mutableStateOf(categories.firstOrNull()?.name ?: "") }
-    var item by remember { mutableStateOf("") }
-    var vendor by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var expenseDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var initialPaidAtMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var userEditedPayDate by remember { mutableStateOf(false) }
-    var notes by remember { mutableStateOf("") }
+    val drafts = LocalModalDrafts.current
+    val expPrefix = "expense_editor:"
+    var selectedCategory by rememberModalDraft<ExpenseCategoryEntity?>("${expPrefix}cat") { categories.firstOrNull() }
+    var typedCategoryName by rememberModalDraft("${expPrefix}typedCat") { categories.firstOrNull()?.name ?: "" }
+    var item by rememberModalDraft("${expPrefix}item") { "" }
+    var vendor by rememberModalDraft("${expPrefix}vendor") { "" }
+    var amountText by rememberModalDraft("${expPrefix}amount") { "" }
+    var expenseDateMillis by rememberModalDraft("${expPrefix}date") { System.currentTimeMillis() }
+    var initialPaidAtMillis by rememberModalDraft("${expPrefix}paidDate") { System.currentTimeMillis() }
+    var userEditedPayDate by rememberModalDraft("${expPrefix}editedPayDate") { false }
+    var notes by rememberModalDraft("${expPrefix}notes") { "" }
 
-    var payNow by remember { mutableStateOf(false) }
-    var initialPaidText by remember { mutableStateOf("0.00") }
-    var paymentMethod by remember { mutableStateOf("CASH") }
-    var paymentRef by remember { mutableStateOf("") }
+    var payNow by rememberModalDraft("${expPrefix}payNow") { false }
+    var initialPaidText by rememberModalDraft("${expPrefix}initialPaid") { "0.00" }
+    var paymentMethod by rememberModalDraft("${expPrefix}payMethod") { "CASH" }
+    var paymentRef by rememberModalDraft("${expPrefix}payRef") { "" }
 
-    var isRecurring by remember { mutableStateOf(false) }
-    var recFreq by remember { mutableStateOf("MONTHLY") }
-    var customDays by remember { mutableStateOf("30") }
-    var autoMarkPaid by remember { mutableStateOf(false) }
+    var isRecurring by rememberModalDraft("${expPrefix}isRec") { false }
+    var recFreq by rememberModalDraft("${expPrefix}recFreq") { "MONTHLY" }
+    var customDays by rememberModalDraft("${expPrefix}customDays") { "30" }
+    var autoMarkPaid by rememberModalDraft("${expPrefix}autoPaid") { false }
 
     val totalCents = ((amountText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
     val initialPaidCents = if (payNow) {
@@ -701,6 +711,7 @@ private fun AddExpenseModal(
                         placeholder = "e.g. Utilities, Packaging, Cold Storage...",
                         items = categories,
                         selectedItem = selectedCategory,
+                        initialQuery = typedCategoryName,
                         allowCustomText = true,
                         itemKey = { it.id },
                         itemTitle = { it.name },
@@ -868,22 +879,36 @@ private fun AddExpenseModal(
                         enabled = canSubmit,
                         colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                         onClick = {
+                            val savedCatId = selectedCategory?.id
+                            val savedCatName = selectedCategory?.name ?: typedCategoryName.trim()
+                            val savedItem = item.trim()
+                            val savedVendor = vendor.trim()
+                            val savedPayMethod = paymentMethod
+                            val savedPayRef = paymentRef.trim()
+                            val savedDate = expenseDateMillis
+                            val savedNotes = notes.trim()
+                            val savedIsRec = isRecurring
+                            val savedRecFreq = recFreq
+                            val savedDays = customDays.toIntOrNull() ?: 30
+                            val savedAutoPaid = autoMarkPaid
+                            val savedPaidAt = initialPaidAtMillis
+                            drafts.clearPrefix(expPrefix)
                             onSave(
-                                selectedCategory?.id,
-                                selectedCategory?.name ?: typedCategoryName.trim(),
-                                item.trim(),
-                                vendor.trim(),
+                                savedCatId,
+                                savedCatName,
+                                savedItem,
+                                savedVendor,
                                 totalCents,
                                 initialPaidCents,
-                                paymentMethod,
-                                paymentRef.trim(),
-                                expenseDateMillis,
-                                notes.trim(),
-                                isRecurring,
-                                recFreq,
-                                customDays.toIntOrNull() ?: 30,
-                                autoMarkPaid,
-                                initialPaidAtMillis
+                                savedPayMethod,
+                                savedPayRef,
+                                savedDate,
+                                savedNotes,
+                                savedIsRec,
+                                savedRecFreq,
+                                savedDays,
+                                savedAutoPaid,
+                                savedPaidAt
                             )
                         }
                     ) {
@@ -902,9 +927,11 @@ private fun ManageExpenseCategoriesDialog(
     onSave: (categoryId: String?, name: String, description: String) -> Unit,
     onDelete: (categoryId: String) -> Unit
 ) {
-    var editingCat by remember { mutableStateOf<ExpenseCategoryEntity?>(null) }
-    var nameInput by remember { mutableStateOf("") }
-    var descInput by remember { mutableStateOf("") }
+    val drafts = LocalModalDrafts.current
+    val catPrefix = "expense_cat_editor:"
+    var editingCat by rememberModalDraft<ExpenseCategoryEntity?>("${catPrefix}editing") { null }
+    var nameInput by rememberModalDraft("${catPrefix}name") { "" }
+    var descInput by rememberModalDraft("${catPrefix}desc") { "" }
     var deleteConfirmTarget by remember { mutableStateOf<ExpenseCategoryEntity?>(null) }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -946,6 +973,7 @@ private fun ManageExpenseCategoriesDialog(
                             editingCat = null
                             nameInput = ""
                             descInput = ""
+                            drafts.clearPrefix(catPrefix)
                         }
                     ) {
                         Text(if (editingCat == null) "Add" else "Save")

@@ -32,11 +32,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -47,9 +49,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.freshstock.pos.data.csv.CsvDataset
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.ui.FreshStockTabletShell
 import com.freshstock.pos.ui.PosViewModel
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.screens.InitialSetupScreen
 import com.freshstock.pos.ui.screens.LoginScreen
 import com.freshstock.pos.ui.screens.SplashScreen
@@ -66,8 +70,30 @@ class MainActivity : ComponentActivity() {
             val vm: PosViewModel = hiltViewModel()
             val state by vm.uiState.collectAsState()
             FreshStockTheme(fontScale = state.appPreferences.fontSize.scale) {
-                var splashCompleted by remember { mutableStateOf(false) }
+                var splashCompleted by rememberSaveable { mutableStateOf(false) }
                 var pendingExportBackup by remember { mutableStateOf<LocalBackupEntity?>(null) }
+                var pendingExportCsvDataset by remember { mutableStateOf<CsvDataset?>(null) }
+                var pendingImportCsvDataset by remember { mutableStateOf<CsvDataset?>(null) }
+
+                val exportCsvLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("text/csv")
+                ) { destUri ->
+                    val target = pendingExportCsvDataset
+                    pendingExportCsvDataset = null
+                    if (destUri != null && target != null) {
+                        vm.exportDatasetToUri(target, destUri)
+                    }
+                }
+
+                val importCsvLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { srcUri ->
+                    val target = pendingImportCsvDataset
+                    pendingImportCsvDataset = null
+                    if (srcUri != null && target != null) {
+                        vm.prepareCsvImportFromUri(target, srcUri)
+                    }
+                }
 
                 val exportBackupLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree()
@@ -164,6 +190,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     else -> {
+                        CompositionLocalProvider(LocalModalDrafts provides vm.modalDraftStore) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -178,6 +205,18 @@ class MainActivity : ComponentActivity() {
                         ) {
                             FreshStockTabletShell(
                             state = state,
+                            onSelectTab = vm::selectTab,
+                            onSaveDatasetCsv = { dataset ->
+                                pendingExportCsvDataset = dataset
+                                exportCsvLauncher.launch("${dataset.fileSlug}.csv")
+                            },
+                            onShareDatasetCsv = vm::shareDatasetCsv,
+                            onPickImportCsv = { dataset ->
+                                pendingImportCsvDataset = dataset
+                                importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                            },
+                            onDismissCsvImportPreview = vm::dismissCsvImportPreview,
+                            onConfirmCsvImport = vm::confirmCsvImport,
                             onSwitchUserCredentials = vm::switchUserWithCredentials,
                             onLogout = vm::logout,
                             onUpdateOwnProfile = vm::updateOwnProfile,
@@ -285,6 +324,7 @@ class MainActivity : ComponentActivity() {
                                 fullName = activeUser.fullName,
                                 onConfirmNewPassword = vm::completeMandatoryPasswordReset
                             )
+                        }
                         }
                         }
                     }

@@ -13,12 +13,21 @@ import javax.crypto.spec.PBEKeySpec
  */
 object PortalPasswordHasher {
     const val ALGORITHM = "pbkdf2_sha256"
-    const val DEFAULT_ITERATIONS = 720_000
+    const val DEFAULT_ITERATIONS = 60_000
     private const val KEY_LENGTH_BITS = 256
     private const val SALT_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     private val random = SecureRandom()
 
     fun isDjangoHash(stored: String): Boolean = stored.startsWith("$ALGORITHM\$")
+
+    fun needsIterationRehash(stored: String): Boolean {
+        if (stored.isBlank()) return false
+        if (!isDjangoHash(stored)) return true
+        val parts = stored.split('$', limit = 4)
+        if (parts.size != 4 || parts[0] != ALGORITHM) return true
+        val iterations = parts[1].toIntOrNull() ?: return true
+        return iterations > DEFAULT_ITERATIONS
+    }
 
     fun hash(
         rawPassword: String,

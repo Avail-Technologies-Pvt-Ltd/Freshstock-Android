@@ -2149,6 +2149,8 @@ class PosRepository @Inject constructor(
             currencyCode = config.currencyCode,
             salesCount = salesTotals.txCount,
             salesTotalCents = salesTotals.netSalesCents,
+            voidedSalesCount = salesTotals.voidCount,
+            voidedSalesCents = salesTotals.voidedSalesCents,
             customerReturnsCount = customerReturns.noteCount,
             customerReturnsCents = customerReturns.refundedCents,
             netSalesCents = (salesTotals.netSalesCents - customerReturns.refundedCents).coerceAtLeast(0L),

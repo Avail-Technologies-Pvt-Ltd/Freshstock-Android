@@ -40,6 +40,18 @@ interface InventoryDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertBatches(batches: List<InventoryBatchEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBatches(batches: List<InventoryBatchEntity>)
+
+    @Query("SELECT * FROM inventory_batches WHERE branch_id = :branchId ORDER BY received_at ASC, created_seq ASC")
+    suspend fun getAllBatchesOnce(branchId: String): List<InventoryBatchEntity>
+
+    @Query("SELECT * FROM inventory_batches WHERE branch_id = :branchId AND LOWER(TRIM(batch_code)) = LOWER(TRIM(:batchCode)) LIMIT 1")
+    suspend fun getBatchByCodeIgnoreCase(branchId: String, batchCode: String): InventoryBatchEntity?
+
+    @Query("DELETE FROM inventory_batches WHERE branch_id = :branchId")
+    suspend fun deleteAllBatchesForBranch(branchId: String)
+
     /**
      * Strict FIFO ordering: oldest received_at first, then deterministic created_seq.
      */

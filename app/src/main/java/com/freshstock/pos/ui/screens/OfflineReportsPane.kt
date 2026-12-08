@@ -242,7 +242,13 @@ fun OfflineReportsPane(
                         FreshStockColors.NavyMid
                     )
                 }
-                ReportKpiCard("Avg Basket", "$currencyCode %.2f".format(Locale.US, avgBasketCents / 100.0), "${kpi.voidedCount} voided", FreshStockColors.GreenTeal)
+                ReportKpiCard("Avg Basket", "$currencyCode %.2f".format(Locale.US, avgBasketCents / 100.0), "${kpi.completedCount} completed", FreshStockColors.GreenTeal)
+                ReportKpiCard(
+                    "Voided Transactions",
+                    "${kpi.voidedCount}",
+                    if (kpi.voidedCount > 0) "$currencyCode %.2f voided".format(Locale.US, kpi.voidedSalesCents / 100.0) else "No voided receipts",
+                    if (kpi.voidedCount > 0) FreshStockColors.ErrorRed else FreshStockColors.TextSecondary
+                )
             }
         }
 
@@ -654,6 +660,7 @@ private fun DayEndPrintoutCard(
                         title = "1. SALES",
                         rows = listOf(
                             "POS Sales (${dayEndReport.salesCount})" to money(dayEndReport.salesTotalCents),
+                            "Voided Sales (${dayEndReport.voidedSalesCount})" to money(dayEndReport.voidedSalesCents),
                             "Customer Returns (${dayEndReport.customerReturnsCount})" to "-${money(dayEndReport.customerReturnsCents)}",
                             "Net Sales" to money(dayEndReport.netSalesCents)
                         ),

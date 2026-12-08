@@ -123,12 +123,27 @@ class AppPreferencesStore @Inject constructor(
         prefs.edit().putLong("last_cloud_backup_at_ms", nowMs).apply()
     }
 
+    fun saveLastActiveTab(userId: String, tabName: String) {
+        prefs.edit()
+            .putString("session_last_tab_user_id", userId)
+            .putString("session_last_tab_name", tabName)
+            .apply()
+    }
+
+    fun loadLastActiveTab(userId: String): String? {
+        val savedUserId = prefs.getString("session_last_tab_user_id", null)
+        if (savedUserId != userId) return null
+        return prefs.getString("session_last_tab_name", null)
+    }
+
     fun clearActiveSession() {
         lastTouchWriteMs = 0L
         prefs.edit()
             .remove("session_user_id")
             .remove("session_last_activity_ms")
             .remove("session_boot_count")
+            .remove("session_last_tab_user_id")
+            .remove("session_last_tab_name")
             .apply()
     }
 

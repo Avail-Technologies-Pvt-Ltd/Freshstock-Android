@@ -39,6 +39,12 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC LIMIT 300")
     fun observeExpenses(): Flow<List<ExpenseEntity>>
 
+    @Query("SELECT * FROM expenses ORDER BY expense_date DESC, created_at DESC")
+    suspend fun getAllExpensesOnce(): List<ExpenseEntity>
+
+    @Query("DELETE FROM expenses")
+    suspend fun deleteAllExpenses()
+
     @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
     suspend fun getExpenseById(id: String): ExpenseEntity?
 

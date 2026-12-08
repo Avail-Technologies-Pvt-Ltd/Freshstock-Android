@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +70,9 @@ import com.freshstock.pos.preferences.AppPreferences
 import com.freshstock.pos.printing.PrinterProfile
 import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.ui.PairedBtDeviceUi
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 
 private enum class SettingsTab(val title: String) {
@@ -131,7 +134,7 @@ fun SettingsHubPane(
     onSyncNow: () -> Unit,
     onPingSubscription: () -> Unit
 ) {
-    var activeTab by remember { mutableStateOf(SettingsTab.COMPANY) }
+    var activeTab by rememberSaveable { mutableStateOf(SettingsTab.COMPANY) }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Unified attached Tabs bar replacing detached sub-setting buttons
@@ -913,11 +916,13 @@ private fun CurrencyDialog(
             listOf("ZMW", "Zambian Kwacha", "ZK", "26.50")
         ).firstOrNull { it[0] !in usedCodes } ?: listOf("CUR${existingCurrencies.size + 1}", "New Currency", "C", "1.00")
     }
-    var code by remember { mutableStateOf(existing?.code ?: preset[0]) }
-    var name by remember { mutableStateOf(existing?.name ?: preset[1]) }
-    var symbol by remember { mutableStateOf(existing?.symbol ?: preset[2]) }
-    var rateStr by remember { mutableStateOf(existing?.ratePerUsd?.toString() ?: preset[3]) }
-    var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
+    val drafts = LocalModalDrafts.current
+    val curPrefix = "currency_editor:${existing?.code ?: "new"}:"
+    var code by rememberModalDraft("${curPrefix}code") { existing?.code ?: preset[0] }
+    var name by rememberModalDraft("${curPrefix}name") { existing?.name ?: preset[1] }
+    var symbol by rememberModalDraft("${curPrefix}symbol") { existing?.symbol ?: preset[2] }
+    var rateStr by rememberModalDraft("${curPrefix}rate") { existing?.ratePerUsd?.toString() ?: preset[3] }
+    var isActive by rememberModalDraft("${curPrefix}active") { existing?.isActive ?: true }
     val isBase = existing?.isBase == true
 
     AlertDialog(
@@ -955,7 +960,10 @@ private fun CurrencyDialog(
             Button(
                 enabled = code.isNotBlank() && parsedRate > 0.0,
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onSave(code, name, symbol, parsedRate, isActive) }
+                onClick = {
+                    drafts.clearPrefix(curPrefix)
+                    onSave(code, name, symbol, parsedRate, isActive)
+                }
             ) { Text("Save Currency") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -1108,11 +1116,13 @@ private fun MassUnitDialog(
             listOf("HALF_BOX", "10kg Half Carton", "10000.0")
         ).firstOrNull { it[0] !in usedCodes } ?: listOf("UNIT_${existingUnits.size + 1}", "Custom Unit", "1000.0")
     }
-    var code by remember { mutableStateOf(existing?.code ?: preset[0]) }
-    var label by remember { mutableStateOf(existing?.label ?: preset[1]) }
-    var gramsStr by remember { mutableStateOf(existing?.gramsPerUnit?.toString() ?: preset[2]) }
-    var isDefaultPos by remember { mutableStateOf(existing?.isDefaultPos ?: false) }
-    var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
+    val drafts = LocalModalDrafts.current
+    val unitPrefix = "mass_unit_editor:${existing?.code ?: "new"}:"
+    var code by rememberModalDraft("${unitPrefix}code") { existing?.code ?: preset[0] }
+    var label by rememberModalDraft("${unitPrefix}label") { existing?.label ?: preset[1] }
+    var gramsStr by rememberModalDraft("${unitPrefix}grams") { existing?.gramsPerUnit?.toString() ?: preset[2] }
+    var isDefaultPos by rememberModalDraft("${unitPrefix}defaultPos") { existing?.isDefaultPos ?: false }
+    var isActive by rememberModalDraft("${unitPrefix}active") { existing?.isActive ?: true }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1149,7 +1159,10 @@ private fun MassUnitDialog(
             Button(
                 enabled = code.isNotBlank() && parsedGrams > 0.0,
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onSave(code, label, parsedGrams, isDefaultPos, isActive) }
+                onClick = {
+                    drafts.clearPrefix(unitPrefix)
+                    onSave(code, label, parsedGrams, isDefaultPos, isActive)
+                }
             ) { Text("Save Unit") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

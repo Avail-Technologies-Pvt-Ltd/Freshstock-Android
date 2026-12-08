@@ -185,6 +185,7 @@ object DayEndReportGenerator {
 
         drawSection("1. SALES SUMMARY")
         drawRow("Gross POS Sales (${data.salesCount} tickets)", money(data.salesTotalCents), positivePaint)
+        drawRow("Voided Transactions (${data.voidedSalesCount})", money(data.voidedSalesCents), negativePaint)
         drawRow("Customer Returns / Refunds (${data.customerReturnsCount})", "-" + money(data.customerReturnsCents), negativePaint)
         drawRow("Net Sales Revenue", money(data.netSalesCents), valuePaint, boldLabel = true)
         canvas.drawLine(pad, y - 10f, rightX, y - 10f, dividerPaint)

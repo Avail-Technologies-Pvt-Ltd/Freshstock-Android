@@ -58,6 +58,8 @@ data class DayEndReportData(
     val currencyCode: String,
     val salesCount: Int,
     val salesTotalCents: Long,
+    val voidedSalesCount: Int = 0,
+    val voidedSalesCents: Long = 0L,
     val customerReturnsCount: Int,
     val customerReturnsCents: Long,
     val netSalesCents: Long,
@@ -360,6 +362,7 @@ class EscPosFormatter(widthMm: Int = 58) {
         writeLine("1. SALES")
         writeBytes(0x1B, 0x45, 0x00)
         writeLine(padColumns("POS Sales (${data.salesCount})", money(data.salesTotalCents)))
+        writeLine(padColumns("Voided (${data.voidedSalesCount})", money(data.voidedSalesCents)))
         writeLine(padColumns("Returns (${data.customerReturnsCount})", "-" + money(data.customerReturnsCents)))
         writeBytes(0x1B, 0x45, 0x01)
         writeLine(padColumns("NET SALES", money(data.netSalesCents)))

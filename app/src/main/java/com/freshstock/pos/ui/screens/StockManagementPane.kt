@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +82,9 @@ import com.freshstock.pos.printing.StockExportHelper
 import com.freshstock.pos.printing.StockReconcileItemData
 import com.freshstock.pos.printing.StockSummaryPrintData
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -141,7 +144,7 @@ fun StockManagementPane(
     onPrintReorderSlip: (List<ReorderPrintItemData>, Long, String) -> Unit,
     onReceiveStock: (() -> Unit)? = null
 ) {
-    var activeSubTab by remember { mutableStateOf(StockHubTab.LEVELS) }
+    var activeSubTab by rememberSaveable { mutableStateOf(StockHubTab.LEVELS) }
 
     // Levels & Valuation state
     var searchQuery by remember { mutableStateOf("") }
@@ -713,13 +716,42 @@ fun StockManagementPane(
     }
 
     editPriceTarget?.let { prod ->
-        var priceText by remember { mutableStateOf("%.2f".format(Locale.US, prod.sellPriceCents / 100.0)) }
-        var lowText by remember { mutableStateOf("%.3f".format(Locale.US, prod.lowStockBaseQty / 1000.0)) }
-        var isActive by remember { mutableStateOf(prod.isActive) }
+        val drafts = LocalModalDrafts.current
+        val draftPrefix = "stock_settings:${prod.id}:"
+        var priceText by rememberModalDraft("${draftPrefix}price") { "%.2f".format(Locale.US, prod.sellPriceCents / 100.0) }
+        var lowText by rememberModalDraft("${draftPrefix}low") { "%.3f".format(Locale.US, prod.lowStockBaseQty / 1000.0) }
+        var isActive by rememberModalDraft("${draftPrefix}active") { prod.isActive }
 
         AlertDialog(
             onDismissRequest = { editPriceTarget = null },
-            title = { Text("Manage Price, Low Alert & Status - ${prod.name}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = prod.name,
+                        color = FreshStockColors.NavyDark,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = FreshStockColors.SurfaceMuted,
+                        shape = ContinuousRoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = prod.sku,
+                            color = FreshStockColors.TextSecondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = priceText, onValueChange = { priceText = it }, label = { Text("Selling Price ($currencyCode/${prod.baseUom})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -746,6 +778,7 @@ fun StockManagementPane(
                     onClick = {
                         val lowMilli = ((lowText.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
                         onUpdateStockSettings(prod.id, cents, lowMilli, lowMilli, isActive)
+                        drafts.clearPrefix(draftPrefix)
                         editPriceTarget = null
                     }
                 ) { Text("Save Settings") }
@@ -755,10 +788,12 @@ fun StockManagementPane(
     }
 
     adjustTarget?.let { prod ->
-        var isAdd by remember { mutableStateOf(true) }
-        var qtyKg by remember { mutableStateOf("1.000") }
-        var costUsd by remember { mutableStateOf("%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)) }
-        var reason by remember { mutableStateOf(adjustmentReasons.firstOrNull()?.name ?: "Cycle count reconciliation") }
+        val drafts = LocalModalDrafts.current
+        val draftPrefix = "stock_adjust:${prod.id}:"
+        var isAdd by rememberModalDraft("${draftPrefix}isAdd") { true }
+        var qtyKg by rememberModalDraft("${draftPrefix}qty") { "1.000" }
+        var costUsd by rememberModalDraft("${draftPrefix}cost") { "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0) }
+        var reason by rememberModalDraft("${draftPrefix}reason") { adjustmentReasons.firstOrNull()?.name ?: "Cycle count reconciliation" }
 
         AlertDialog(
             onDismissRequest = { adjustTarget = null },
@@ -774,7 +809,8 @@ fun StockManagementPane(
                         onValueChange = { qtyKg = it },
                         label = { Text("Mass (${prod.baseUom})") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     if (isAdd) {
                         OutlinedTextField(
@@ -782,10 +818,11 @@ fun StockManagementPane(
                             onValueChange = { costUsd = it },
                             label = { Text("Unit Cost (USD/${prod.baseUom})") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") }, singleLine = true)
+                    OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -796,6 +833,7 @@ fun StockManagementPane(
                         val costCents = ((costUsd.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
                         if (grams > 0L) {
                             onAdjustStock(prod.id, if (isAdd) grams else -grams, costCents, reason)
+                            drafts.clearPrefix(draftPrefix)
                             adjustTarget = null
                         }
                     }

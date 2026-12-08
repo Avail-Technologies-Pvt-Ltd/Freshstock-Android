@@ -55,7 +55,9 @@ import androidx.compose.ui.unit.dp
 import com.freshstock.pos.data.local.entity.UserEntity
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.UserRole
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -416,18 +418,20 @@ private fun UserAccountDialog(
     onDismiss: () -> Unit,
     onSave: (username: String, fullName: String, role: UserRole, password: String, isActive: Boolean, syncToPortal: Boolean) -> Unit
 ) {
-    var username by remember { mutableStateOf(existing?.username ?: "staff${existingUsers.size + 1}") }
-    var fullName by remember { mutableStateOf(existing?.fullName ?: "Staff Member ${existingUsers.size + 1}") }
+    val drafts = LocalModalDrafts.current
+    val prefix = "user_editor:${existing?.id ?: "new"}:"
+    var username by rememberModalDraft("${prefix}username") { existing?.username ?: "staff${existingUsers.size + 1}" }
+    var fullName by rememberModalDraft("${prefix}fullName") { existing?.fullName ?: "Staff Member ${existingUsers.size + 1}" }
     val availableRoles = remember(canAssignPrivilegedRoles) {
         if (canAssignPrivilegedRoles) UserRole.entries
         else listOf(UserRole.BRANCH_MANAGER, UserRole.SUPERVISOR, UserRole.TELLER)
     }
-    var selectedRole by remember { mutableStateOf(UserRole.fromRaw(existing?.role)) }
+    var selectedRole by rememberModalDraft("${prefix}role") { UserRole.fromRaw(existing?.role) }
     var roleExpanded by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
+    var password by rememberModalDraft("${prefix}password") { "" }
     var showPassword by remember { mutableStateOf(false) }
-    var isActive by remember { mutableStateOf(existing?.isActive ?: true) }
-    var syncToPortal by remember { mutableStateOf(existing?.syncToPortal ?: false) }
+    var isActive by rememberModalDraft("${prefix}active") { existing?.isActive ?: true }
+    var syncToPortal by rememberModalDraft("${prefix}sync") { existing?.syncToPortal ?: false }
 
     val passwordValid = when {
         existing == null -> password.trim().length >= 4
@@ -541,7 +545,10 @@ private fun UserAccountDialog(
         confirmButton = {
             Button(
                 enabled = username.isNotBlank() && fullName.isNotBlank() && passwordValid,
-                onClick = { onSave(username, fullName, selectedRole, password, isActive, syncToPortal) }
+                onClick = {
+                    drafts.clearPrefix(prefix)
+                    onSave(username, fullName, selectedRole, password, isActive, syncToPortal)
+                }
             ) { Text("Save Account") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -554,8 +561,10 @@ private fun ResetPasswordPinDialog(
     onDismiss: () -> Unit,
     onConfirmReset: (newPin: String) -> Unit
 ) {
-    var newPin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
+    val drafts = LocalModalDrafts.current
+    val prefix = "reset_pass:${user.id}:"
+    var newPin by rememberModalDraft("${prefix}newPin") { "" }
+    var confirmPin by rememberModalDraft("${prefix}confirmPin") { "" }
     var showPin by remember { mutableStateOf(false) }
     val mismatch = confirmPin.isNotEmpty() && newPin.trim() != confirmPin.trim()
     val valid = newPin.trim().length >= 4 && newPin.trim() == confirmPin.trim()
@@ -603,7 +612,10 @@ private fun ResetPasswordPinDialog(
             Button(
                 enabled = valid,
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onConfirmReset(newPin) }
+                onClick = {
+                    drafts.clearPrefix(prefix)
+                    onConfirmReset(newPin)
+                }
             ) { Text("Reset Password") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

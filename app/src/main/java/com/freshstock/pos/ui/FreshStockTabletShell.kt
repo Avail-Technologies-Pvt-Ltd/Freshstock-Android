@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
@@ -80,6 +81,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.freshstock.pos.BuildConfig
 import com.freshstock.pos.R
+import com.freshstock.pos.data.csv.CsvDataset
+import com.freshstock.pos.data.csv.CsvImportMode
 import com.freshstock.pos.data.local.entity.LocalBackupEntity
 import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.data.local.entity.StockTransferEntity
@@ -104,11 +107,14 @@ import com.freshstock.pos.printing.StockSummaryPrintData
 import com.freshstock.pos.ui.components.FreshAlertItem
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
 import com.freshstock.pos.ui.components.FreshSweetToastBanner
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.screens.BatchesManagementPane
 import com.freshstock.pos.ui.screens.DashboardPane
 import com.freshstock.pos.ui.screens.ExpensesPane
+import com.freshstock.pos.ui.screens.ExportImportPane
 import com.freshstock.pos.ui.screens.OfflineReportsPane
 import com.freshstock.pos.ui.screens.PosCounterPane
 import com.freshstock.pos.ui.screens.ProductsManagementPane
@@ -134,6 +140,7 @@ enum class TabletTab(val label: String, val icon: ImageVector) {
     SALES("Sales", Icons.Rounded.Sell),
     TRANSACTIONS("Transactions", Icons.AutoMirrored.Rounded.ReceiptLong),
     REPORTS("Reports", Icons.Rounded.Assessment),
+    EXPORT_IMPORT("Export/Import", Icons.Rounded.ImportExport),
     SETTINGS("Settings", Icons.Rounded.Settings),
     PROFILE("Users & Profile", Icons.Rounded.Person)
 }
@@ -159,6 +166,12 @@ internal fun shouldShowSubscriptionNavPill(sub: SubscriptionSnapshot): Boolean =
 @Composable
 fun FreshStockTabletShell(
     state: PosUiState,
+    onSelectTab: (TabletTab) -> Unit,
+    onSaveDatasetCsv: (CsvDataset) -> Unit,
+    onShareDatasetCsv: (CsvDataset) -> Unit,
+    onPickImportCsv: (CsvDataset) -> Unit,
+    onDismissCsvImportPreview: () -> Unit,
+    onConfirmCsvImport: (CsvImportMode) -> Unit,
     onSwitchUserCredentials: (String, String) -> Boolean,
     onLogout: () -> Unit,
     onUpdateOwnProfile: (String, String, String) -> Unit,
@@ -238,11 +251,7 @@ fun FreshStockTabletShell(
     val permissions = state.permissions
     var isSidebarExpanded by remember { mutableStateOf(true) }
     var openReceiveInvoiceModalRequest by remember { mutableStateOf(false) }
-    var activeTab by remember(state.activeUser?.id, state.activeRole) {
-        mutableStateOf(
-            if (state.activeRole == UserRole.TELLER) TabletTab.POS else TabletTab.DASHBOARD
-        )
-    }
+    val activeTab = state.activeTab
     var showSwitchDialog by remember { mutableStateOf(false) }
     var showUserDropdown by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
@@ -263,6 +272,7 @@ fun FreshStockTabletShell(
                 TabletTab.SALES,
                 TabletTab.TRANSACTIONS,
                 TabletTab.REPORTS,
+                TabletTab.EXPORT_IMPORT,
                 TabletTab.SETTINGS
             )
             UserRole.SUPERVISOR -> listOf(
@@ -286,7 +296,7 @@ fun FreshStockTabletShell(
 
     LaunchedEffect(allowedNavTabs) {
         if (activeTab != TabletTab.PROFILE && activeTab !in allowedNavTabs) {
-            activeTab = allowedNavTabs.firstOrNull() ?: TabletTab.POS
+            onSelectTab(allowedNavTabs.firstOrNull() ?: TabletTab.POS)
         }
     }
 
@@ -328,7 +338,7 @@ fun FreshStockTabletShell(
                     showCollapseButton = false,
                     onToggleExpand = {},
                     onSelectTab = { tab ->
-                        activeTab = tab
+                        onSelectTab(tab)
                         scope.launch { drawerState.close() }
                     }
                 )
@@ -358,7 +368,7 @@ fun FreshStockTabletShell(
                             activeRoleLabel = state.activeRole.label,
                             showCollapseButton = true,
                             onToggleExpand = { isSidebarExpanded = !isSidebarExpanded },
-                            onSelectTab = { activeTab = it }
+                            onSelectTab = onSelectTab
                         )
                     }
                 }
@@ -449,7 +459,7 @@ fun FreshStockTabletShell(
                                         color = pillBg,
                                         shape = ContinuousRoundedCornerShape(999.dp),
                                         onClick = {
-                                            if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS else onPingSubscription()
+                                            if (permissions.canAccessSettings) onSelectTab(TabletTab.SETTINGS) else onPingSubscription()
                                         }
                                     ) {
                                         Text(
@@ -520,7 +530,7 @@ fun FreshStockTabletShell(
                                             leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
                                             onClick = {
                                                 showUserDropdown = false
-                                                activeTab = TabletTab.PROFILE
+                                                onSelectTab(TabletTab.PROFILE)
                                             }
                                         )
                                         DropdownMenuItem(
@@ -573,12 +583,12 @@ fun FreshStockTabletShell(
                                 productSales = state.productSales,
                                 recentSales = state.recentSales,
                                 saleItems = state.saleItems,
-                                onOpenPos = { activeTab = TabletTab.POS },
-                                onOpenInvoices = { activeTab = TabletTab.INVOICES },
-                                onOpenStock = { activeTab = TabletTab.STOCK },
+                                onOpenPos = { onSelectTab(TabletTab.POS) },
+                                onOpenInvoices = { onSelectTab(TabletTab.INVOICES) },
+                                onOpenStock = { onSelectTab(TabletTab.STOCK) },
                                 onSyncNow = onSyncNow,
                                 onOpenSubscriptionSettings = {
-                                    if (permissions.canAccessSettings) activeTab = TabletTab.SETTINGS
+                                    if (permissions.canAccessSettings) onSelectTab(TabletTab.SETTINGS)
                                     else onPingSubscription()
                                 },
                                 onDismissAlert = onDismissAlert,
@@ -606,7 +616,7 @@ fun FreshStockTabletShell(
                                 onReceiveStock = if (permissions.canAccessSupplierIntake) {
                                     {
                                         openReceiveInvoiceModalRequest = true
-                                        activeTab = TabletTab.INVOICES
+                                        onSelectTab(TabletTab.INVOICES)
                                     }
                                 } else {
                                     null
@@ -649,7 +659,7 @@ fun FreshStockTabletShell(
                                 onReceiveStock = if (permissions.canAccessSupplierIntake) {
                                     {
                                         openReceiveInvoiceModalRequest = true
-                                        activeTab = TabletTab.INVOICES
+                                        onSelectTab(TabletTab.INVOICES)
                                     }
                                 } else {
                                     null
@@ -746,6 +756,20 @@ fun FreshStockTabletShell(
                                 onShareDayEndPng = onShareDayEndPng,
                                 onShareDayEndPdf = onShareDayEndPdf
                             )
+                            TabletTab.EXPORT_IMPORT -> ExportImportPane(
+                                productsCount = state.allProducts.size,
+                                stockBatchesCount = state.batches.size,
+                                salesItemsCount = state.saleItems.size,
+                                transactionsCount = state.recentSales.size,
+                                expensesCount = state.expenses.size,
+                                isBusy = state.isBusy,
+                                pendingImportPreview = state.pendingCsvImportPreview,
+                                onSaveCsv = onSaveDatasetCsv,
+                                onShareCsv = onShareDatasetCsv,
+                                onPickImportCsv = onPickImportCsv,
+                                onDismissImportPreview = onDismissCsvImportPreview,
+                                onConfirmImport = onConfirmCsvImport
+                            )
                             TabletTab.SETTINGS -> SettingsHubPane(
                                 currencies = state.currencies,
                                 massUnits = state.massUnits,
@@ -813,8 +837,9 @@ fun FreshStockTabletShell(
     }
 
     if (showSwitchDialog) {
-        var usernameInput by remember { mutableStateOf("") }
-        var passwordInput by remember { mutableStateOf("") }
+        val drafts = LocalModalDrafts.current
+        var usernameInput by rememberModalDraft("switch_operator:username") { "" }
+        var passwordInput by rememberModalDraft("switch_operator:password") { "" }
         var showPassword by remember { mutableStateOf(false) }
         var errorText by remember { mutableStateOf("") }
         AlertDialog(
@@ -866,6 +891,7 @@ fun FreshStockTabletShell(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         if (onSwitchUserCredentials(usernameInput, passwordInput)) {
+                            drafts.clearPrefix("switch_operator:")
                             showSwitchDialog = false
                         } else {
                             errorText = "Invalid username or password"

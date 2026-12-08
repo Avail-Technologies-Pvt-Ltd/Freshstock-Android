@@ -111,6 +111,9 @@ fun DashboardPane(
     }
     val activeBatchCount = remember(batches) { batches.count { it.status == "ACTIVE" && it.remainingBaseQty > 0L } }
     val totalStockCost = remember(valuations) { valuations.sumOf { it.stockCostValueCents } }
+    val voidedSales = remember(recentSales) { recentSales.filter { it.status.equals("VOIDED", ignoreCase = true) } }
+    val voidedCount = maxOf(kpi.voidedCount, voidedSales.size)
+    val voidedTotalCents = maxOf(kpi.voidedSalesCents, voidedSales.sumOf { it.totalCents })
     val shrinkageCents = shrinkageSummary.netShrinkageCostCents
     val netProfitCents = MeatProfitCalculator.netMeatProfitCents(
         netSalesCents = kpi.netSalesCents,
@@ -212,6 +215,13 @@ fun DashboardPane(
                 value = "${activeAlerts.size}",
                 sub = if (activeAlerts.isEmpty()) "All cuts & batches healthy" else "${lowStockProducts.size} low stock | ${activeAlerts.count { it.kind.name == "EXPIRY" }} expiring",
                 accent = if (activeAlerts.isEmpty()) FreshStockColors.GreenPrimary else FreshStockColors.WarningAmber,
+                modifier = Modifier.weight(1f)
+            )
+            DashKpiCard(
+                label = "VOIDED TRANSACTIONS",
+                value = "$voidedCount",
+                sub = if (voidedCount == 0) "No voided receipts" else "$currencyCode %.2f total voided".format(Locale.US, voidedTotalCents / 100.0),
+                accent = if (voidedCount > 0) FreshStockColors.ErrorRed else FreshStockColors.TextSecondary,
                 modifier = Modifier.weight(1f)
             )
         }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -63,7 +64,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -78,7 +85,10 @@ import com.freshstock.pos.data.local.entity.SupplierPaymentEntity
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.domain.repository.SupplierInvoiceLineDraft
 import com.freshstock.pos.ui.components.FreshDatePickerField
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
+import com.freshstock.pos.ui.components.rememberModalDraftList
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -466,73 +476,207 @@ fun SupplierIntakePane(
     }
 
     payInvoiceTarget?.let { inv ->
+        val drafts = LocalModalDrafts.current
+        val payPrefix = "pay_invoice:${inv.id}:"
         val balanceCents = (inv.totalCostCents - inv.amountPaidCents).coerceAtLeast(0L)
-        var amtText by remember { mutableStateOf("%.2f".format(Locale.US, balanceCents / 100.0)) }
-        var method by remember { mutableStateOf("CASH") }
-        var refText by remember { mutableStateOf("PAY-${inv.invoiceNumber}-2") }
-        var paidAtMillis by remember(inv.id) { mutableStateOf(System.currentTimeMillis()) }
-        AlertDialog(
+        val supName = supplierMap[inv.supplierId]?.name ?: "Supplier"
+        var amtText by rememberModalDraft("${payPrefix}amt") { "%.2f".format(Locale.US, balanceCents / 100.0) }
+        var method by rememberModalDraft("${payPrefix}method") { "CASH" }
+        var refText by rememberModalDraft("${payPrefix}ref") { "PAY-${inv.invoiceNumber}-2" }
+        var paidAtMillis by rememberModalDraft("${payPrefix}date") { System.currentTimeMillis() }
+        val payScroll = rememberScrollState()
+
+        Dialog(
             onDismissRequest = { payInvoiceTarget = null },
-            title = { Text("Record Payment - ${inv.invoiceNumber}", color = FreshStockColors.NavyDark, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = ContinuousRoundedCornerShape(22.dp),
+                color = Color.White,
+                border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                modifier = Modifier
+                    .widthIn(min = 480.dp, max = 580.dp)
+                    .heightIn(max = 580.dp)
+                    .imePadding()
+                    .padding(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Balance: $currencyCode %.2f".format(Locale.US, balanceCents / 100.0), fontWeight = FontWeight.SemiBold, color = FreshStockColors.WarningAmber)
-                        TextButton(onClick = { amtText = "%.2f".format(Locale.US, balanceCents / 100.0) }) {
-                            Text("Pay Full")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Record Invoice Payment",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = FreshStockColors.NavyDark
+                            )
+                            Text(
+                                text = "${inv.invoiceNumber} • $supName",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FreshStockColors.TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { payInvoiceTarget = null }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("CASH" to "Cash", "BANK_TRANSFER" to "Bank", "MOBILE_MONEY" to "Mobile").forEach { (code, label) ->
-                            FilterChip(selected = method == code, onClick = { method = code }, label = { Text(label) })
+
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .drawVerticalScrollbar(payScroll)
+                            .verticalScroll(payScroll)
+                            .padding(end = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            color = FreshStockColors.SurfaceMuted,
+                            shape = ContinuousRoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "REMAINING BALANCE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FreshStockColors.TextSecondary
+                                    )
+                                    Text(
+                                        text = "$currencyCode %.2f".format(Locale.US, balanceCents / 100.0),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = FreshStockColors.WarningAmber
+                                    )
+                                    Text(
+                                        text = "Total: $currencyCode ${"%.2f".format(Locale.US, inv.totalCostCents / 100.0)} • Paid: $currencyCode ${"%.2f".format(Locale.US, inv.amountPaidCents / 100.0)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FreshStockColors.TextSecondary
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { amtText = "%.2f".format(Locale.US, balanceCents / 100.0) },
+                                    shape = ContinuousRoundedCornerShape(10.dp)
+                                ) {
+                                    Text("Pay Full", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Payment Method",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FreshStockColors.NavyDark
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("CASH" to "Cash", "BANK_TRANSFER" to "Bank Transfer", "MOBILE_MONEY" to "Mobile Money").forEach { (code, label) ->
+                                    FilterChip(
+                                        selected = method == code,
+                                        onClick = { method = code },
+                                        label = { Text(label, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                        }
+
+                        FreshDatePickerField(
+                            label = "Payment Date",
+                            dateMillis = paidAtMillis,
+                            onDateSelected = { paidAtMillis = it },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = amtText,
+                            onValueChange = { amtText = it },
+                            label = { Text("Amount ($currencyCode)") },
+                            supportingText = { Text("Enter partial or full payment amount") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = refText,
+                            onValueChange = { refText = it },
+                            label = { Text("Payment Reference") },
+                            singleLine = true,
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    HorizontalDivider(color = FreshStockColors.BorderLight)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { payInvoiceTarget = null }) {
+                            Text("Cancel")
+                        }
+                        val cents = ((amtText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
+                        Button(
+                            enabled = cents > 0L,
+                            colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
+                            shape = ContinuousRoundedCornerShape(12.dp),
+                            onClick = {
+                                onAddFollowUpPayment(inv.id, cents, method, refText, paidAtMillis)
+                                drafts.clearPrefix(payPrefix)
+                                payInvoiceTarget = null
+                            }
+                        ) {
+                            Text("Save Payment", fontWeight = FontWeight.Bold)
                         }
                     }
-                    FreshDatePickerField(
-                        label = "Payment Date",
-                        dateMillis = paidAtMillis,
-                        onDateSelected = { paidAtMillis = it },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(value = amtText, onValueChange = { amtText = it }, label = { Text("Amount ($currencyCode) - partial or full") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
-                    OutlinedTextField(value = refText, onValueChange = { refText = it }, label = { Text("Reference") }, singleLine = true)
                 }
-            },
-            confirmButton = {
-                val cents = ((amtText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
-                Button(
-                    enabled = cents > 0L,
-                    colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                    onClick = {
-                        onAddFollowUpPayment(inv.id, cents, method, refText, paidAtMillis)
-                        payInvoiceTarget = null
-                    }
-                ) { Text("Save Payment") }
-            },
-            dismissButton = { TextButton(onClick = { payInvoiceTarget = null }) { Text("Cancel") } }
-        )
+            }
+        }
     }
 
     if (showNewSupplierDialog) {
-        var supName by remember { mutableStateOf("Midlands Meats Wholesalers") }
-        var supPhone by remember { mutableStateOf("+263 77 450 8890") }
-        var supNotes by remember { mutableStateOf("Chilled carcass & boxed poultry supplier") }
+        val drafts = LocalModalDrafts.current
+        val supPrefix = "new_supplier:"
+        var supName by rememberModalDraft("${supPrefix}name") { "" }
+        var supPhone by rememberModalDraft("${supPrefix}phone") { "" }
+        var supNotes by rememberModalDraft("${supPrefix}notes") { "" }
         AlertDialog(
             onDismissRequest = { showNewSupplierDialog = false },
             title = { Text("Add Supplier", color = FreshStockColors.NavyDark) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = supName, onValueChange = { supName = it }, label = { Text("Supplier Name") }, singleLine = true)
-                    OutlinedTextField(value = supPhone, onValueChange = { supPhone = it }, label = { Text("Phone") }, singleLine = true)
-                    OutlinedTextField(value = supNotes, onValueChange = { supNotes = it }, label = { Text("Notes") })
+                    OutlinedTextField(value = supName, onValueChange = { supName = it }, label = { Text("Supplier Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = supPhone, onValueChange = { supPhone = it }, label = { Text("Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = supNotes, onValueChange = { supNotes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(enabled = supName.isNotBlank(), onClick = {
                     onAddSupplier(supName, supPhone, supNotes)
+                    drafts.clearPrefix(supPrefix)
                     showNewSupplierDialog = false
                 }) { Text("Save Supplier") }
             },
@@ -541,10 +685,13 @@ fun SupplierIntakePane(
     }
 
     spoilageTargetProduct?.let { initialProd ->
-        var chosenProd by remember { mutableStateOf(initialProd) }
+        val drafts = LocalModalDrafts.current
+        val spoilPrefix = "spoilage:"
+        var chosenProdId by rememberModalDraft("${spoilPrefix}prodId") { initialProd.id }
+        val chosenProd = products.firstOrNull { it.id == chosenProdId } ?: initialProd
         var prodDropOpen by remember { mutableStateOf(false) }
-        var lossKg by remember { mutableStateOf("0.500") }
-        var reason by remember { mutableStateOf("Trim / Moisture Loss") }
+        var lossKg by rememberModalDraft("${spoilPrefix}loss") { "0.500" }
+        var reason by rememberModalDraft("${spoilPrefix}reason") { "Trim / Moisture Loss" }
 
         AlertDialog(
             onDismissRequest = { spoilageTargetProduct = null },
@@ -558,7 +705,7 @@ fun SupplierIntakePane(
                         DropdownMenu(expanded = prodDropOpen, onDismissRequest = { prodDropOpen = false }) {
                             products.forEach { p ->
                                 DropdownMenuItem(text = { Text(p.name) }, onClick = {
-                                    chosenProd = p
+                                    chosenProdId = p.id
                                     prodDropOpen = false
                                 })
                             }
@@ -568,15 +715,17 @@ fun SupplierIntakePane(
                         value = lossKg,
                         onValueChange = { lossKg = it },
                         label = { Text("Loss Qty (${chosenProd.baseUom})") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") })
+                    OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Reason") }, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val milli = ((lossKg.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
                     onRecordSpoilage(chosenProd.id, milli, reason)
+                    drafts.clearPrefix(spoilPrefix)
                     spoilageTargetProduct = null
                 }) { Text("Deduct FIFO") }
             },
@@ -600,11 +749,22 @@ private fun <T> SearchablePickerField(
     initialQuery: String = selectedItem?.let(itemTitle) ?: "",
     allowCustomText: Boolean = false,
     isExactMatch: (T, String) -> Boolean = { item, q -> itemTitle(item).equals(q, ignoreCase = true) },
-    onQueryChange: ((String) -> Unit)? = null
+    onQueryChange: ((String) -> Unit)? = null,
+    resetTrigger: Int = 0,
+    externalFocusRequester: FocusRequester? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     var query by remember { mutableStateOf(initialQuery) }
     var expanded by remember { mutableStateOf(false) }
-    val focusRequester = remember { FocusRequester() }
+    val focusRequester = externalFocusRequester ?: remember { FocusRequester() }
+
+    LaunchedEffect(resetTrigger) {
+        if (resetTrigger > 0) {
+            query = ""
+            expanded = false
+        }
+    }
 
     LaunchedEffect(selectedItem) {
         if (selectedItem != null && query.isBlank()) {
@@ -679,6 +839,17 @@ private fun <T> SearchablePickerField(
                 }
             } else null,
             singleLine = true,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = KeyboardActions(
+                onNext = {
+                    expanded = false
+                    keyboardActions.onNext?.invoke(this)
+                },
+                onDone = {
+                    expanded = false
+                    keyboardActions.onDone?.invoke(this)
+                }
+            ),
             shape = ContinuousRoundedCornerShape(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -798,29 +969,27 @@ private fun ReceiveInvoiceModal(
         discountCents: Long
     ) -> Unit
 ) {
+    val drafts = LocalModalDrafts.current
+    val invPrefix = "receive_invoice:"
     val dateStamp = remember { SimpleDateFormat("MMdd", Locale.US).format(Date()) }
     val defaultInvNo = remember(existingInvoiceCount) {
         "INV-$dateStamp-${(existingInvoiceCount + 1).toString().padStart(3, '0')}"
     }
 
-    var isReviewStep by remember { mutableStateOf(false) }
+    var isReviewStep by rememberModalDraft("${invPrefix}isReviewStep") { false }
     var editingReviewIndex by remember { mutableStateOf<Int?>(null) }
-    var selectedSupplier by remember { mutableStateOf(suppliers.firstOrNull()) }
-    var typedSupplierName by remember { mutableStateOf(suppliers.firstOrNull()?.name ?: "") }
-    var invoiceNumber by remember { mutableStateOf(defaultInvNo) }
+    var selectedSupplier by rememberModalDraft<SupplierEntity?>("${invPrefix}selectedSupplier") { suppliers.firstOrNull() }
+    var typedSupplierName by rememberModalDraft("${invPrefix}typedSupplier") { suppliers.firstOrNull()?.name ?: "" }
+    var invoiceNumber by rememberModalDraft("${invPrefix}invoiceNumber") { defaultInvNo }
 
-    var selectedProduct by remember { mutableStateOf(products.firstOrNull()) }
-    var typedProductName by remember { mutableStateOf(products.firstOrNull()?.let { "${it.name} (${it.baseUom})" } ?: "") }
+    var selectedProduct by rememberModalDraft<ProductEntity?>("${invPrefix}selectedProduct") { null }
+    var typedProductName by rememberModalDraft("${invPrefix}typedProduct") { "" }
+    var productPickerResetKey by remember { mutableStateOf(0) }
+    var lineEntryError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(suppliers) {
         if (selectedSupplier == null && typedSupplierName.isBlank() && suppliers.isNotEmpty()) {
             selectedSupplier = suppliers.first()
             typedSupplierName = suppliers.first().name
-        }
-    }
-    LaunchedEffect(products) {
-        if (selectedProduct == null && typedProductName.isBlank() && products.isNotEmpty()) {
-            selectedProduct = products.first()
-            typedProductName = "${products.first().name} (${products.first().baseUom})"
         }
     }
     fun defaultUomForProduct(product: ProductEntity?): UomOption {
@@ -834,41 +1003,81 @@ private fun ReceiveInvoiceModal(
         }
     }
 
-    var selectedUom by remember(uoms) { mutableStateOf(defaultUomForProduct(selectedProduct)) }
+    var selectedUom by rememberModalDraft("${invPrefix}selectedUom") { defaultUomForProduct(null) }
     var uomMenuOpen by remember { mutableStateOf(false) }
-    var qtyInput by remember { mutableStateOf(if (selectedProduct?.baseUom.equals("PIECE", ignoreCase = true)) "10" else "25.000") }
-    var unitCostInput by remember {
-        mutableStateOf("%.2f".format(Locale.US, ((products.firstOrNull()?.sellPriceCents ?: 0L) * 0.65) / 100.0))
-    }
-    var sellPriceInput by remember {
-        mutableStateOf("%.2f".format(Locale.US, (products.firstOrNull()?.sellPriceCents ?: 0L) / 100.0))
-    }
-    var expiryDaysInput by remember { mutableStateOf("14") }
+    var qtyInput by rememberModalDraft("${invPrefix}qtyInput") { "" }
+    var unitCostInput by rememberModalDraft("${invPrefix}unitCostInput") { "" }
+    var sellPriceInput by rememberModalDraft("${invPrefix}sellPriceInput") { "" }
+    var expiryDaysInput by rememberModalDraft("${invPrefix}expiryDaysInput") { "14" }
 
-    // Prefill default line item matching product UOM so user can immediately add more or review right away
-    val draftLines = remember {
-        mutableStateListOf<UiInvoiceLine>().apply {
-            products.firstOrNull()?.let { p ->
-                val initialUom = defaultUomForProduct(p)
-                val estCostCents = (p.sellPriceCents * 0.65).roundToLong()
-                val initQtyMilli = if (p.baseUom.equals("PIECE", ignoreCase = true)) 10_000L else 25_000L
-                add(
-                    UiInvoiceLine(
-                        product = p,
-                        qtyMilli = initQtyMilli,
-                        uomCode = initialUom.code,
-                        factorToBase = initialUom.factorToBase,
-                        unitCostPerInputCents = estCostCents,
-                        expiryDate = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(14),
-                        sellPriceCents = p.sellPriceCents
-                    )
-                )
-            }
+    val productFocusRequester = remember { FocusRequester() }
+    val qtyFocusRequester = remember { FocusRequester() }
+    val costFocusRequester = remember { FocusRequester() }
+    val sellFocusRequester = remember { FocusRequester() }
+    val expFocusRequester = remember { FocusRequester() }
+
+    val draftLines = rememberModalDraftList<UiInvoiceLine>("${invPrefix}draftLines")
+
+    val isCurrentEntryValid = (selectedProduct != null || typedProductName.trim().isNotBlank()) &&
+        ((qtyInput.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong() > 0L &&
+        ((unitCostInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong() >= 0L
+
+    fun commitEntryLine(refocusProduct: Boolean = true): Boolean {
+        val prod = selectedProduct
+        val customName = if (prod == null) typedProductName.trim() else null
+        if (prod == null && customName.isNullOrBlank()) {
+            lineEntryError = "Select or type a product first."
+            productFocusRequester.requestFocus()
+            return false
         }
+        val qtyMilli = ((qtyInput.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
+        if (qtyMilli <= 0L) {
+            lineEntryError = "Enter a quantity greater than 0."
+            qtyFocusRequester.requestFocus()
+            return false
+        }
+        val costCents = ((unitCostInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
+        if (costCents < 0L) {
+            lineEntryError = "Unit cost cannot be negative."
+            costFocusRequester.requestFocus()
+            return false
+        }
+        val inferredBaseUom = prod?.baseUom ?: if (selectedUom.code == "PIECE") "PIECE" else "KG"
+        val parsedSellCents = sellPriceInput.toDoubleOrNull()
+            ?.let { (it * 100.0).roundToLong() }
+            ?.takeIf { it > 0L }
+            ?: prod?.sellPriceCents
+        val days = expiryDaysInput.toLongOrNull()
+        val expMs = days?.let { System.currentTimeMillis() + TimeUnit.DAYS.toMillis(it) }
+        draftLines.add(
+            UiInvoiceLine(
+                product = prod,
+                pendingProductName = customName,
+                baseUom = inferredBaseUom,
+                qtyMilli = qtyMilli,
+                uomCode = selectedUom.code,
+                factorToBase = selectedUom.factorToBase,
+                unitCostPerInputCents = costCents,
+                expiryDate = expMs,
+                sellPriceCents = parsedSellCents
+            )
+        )
+        selectedProduct = null
+        typedProductName = ""
+        qtyInput = ""
+        unitCostInput = ""
+        sellPriceInput = ""
+        selectedUom = defaultUomForProduct(null)
+        lineEntryError = null
+        productPickerResetKey += 1
+        if (refocusProduct) {
+            productFocusRequester.requestFocus()
+        }
+        return true
     }
 
     val subtotalInvoiceCents = draftLines.sumOf { (it.qtyMilli * it.unitCostPerInputCents) / 1000L }
-    var discountInput by remember { mutableStateOf("0.00") }
+    var discountInput by rememberModalDraft("${invPrefix}discountInput") { "0.00" }
     val discountCents = ((discountInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
     val totalInvoiceCents = (subtotalInvoiceCents - discountCents).coerceAtLeast(0L)
     val modalScrollState = rememberScrollState()
@@ -959,6 +1168,7 @@ private fun ReceiveInvoiceModal(
                                 placeholder = "Type supplier name...",
                                 items = suppliers,
                                 selectedItem = selectedSupplier,
+                                initialQuery = typedSupplierName,
                                 allowCustomText = true,
                                 itemKey = { it.id },
                                 itemTitle = { it.name },
@@ -997,14 +1207,28 @@ private fun ReceiveInvoiceModal(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Add Item Line to Invoice", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Add Item Line to Invoice", fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                                    Text(
+                                        "Press Enter / Done on the keyboard to add the line and clear for the next item.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FreshStockColors.TextSecondary
+                                    )
+                                }
 
                                 SearchablePickerField(
                                     label = "Product (Search or type new cut)",
                                     placeholder = "Type cut name or SKU...",
                                     items = products,
                                     selectedItem = selectedProduct,
+                                    initialQuery = typedProductName,
                                     allowCustomText = true,
+                                    resetTrigger = productPickerResetKey,
+                                    externalFocusRequester = productFocusRequester,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { qtyFocusRequester.requestFocus() }
+                                    ),
                                     itemKey = { it.id },
                                     itemTitle = { "${it.name} (${it.baseUom})" },
                                     itemSubtitle = {
@@ -1020,6 +1244,7 @@ private fun ReceiveInvoiceModal(
                                     },
                                     onQueryChange = { q ->
                                         typedProductName = q
+                                        lineEntryError = null
                                         val cur = selectedProduct
                                         if (cur != null && !("${cur.name} (${cur.baseUom})").equals(q.trim(), ignoreCase = true) && !cur.name.equals(q.trim(), ignoreCase = true)) {
                                             selectedProduct = null
@@ -1028,12 +1253,11 @@ private fun ReceiveInvoiceModal(
                                     onSelect = { prod ->
                                         selectedProduct = prod
                                         typedProductName = prod.name
+                                        lineEntryError = null
                                         selectedUom = defaultUomForProduct(prod)
-                                        if (prod.baseUom.equals("PIECE", ignoreCase = true) && qtyInput == "25.000") {
-                                            qtyInput = "10"
-                                        }
                                         unitCostInput = "%.2f".format(Locale.US, (prod.sellPriceCents * 0.65) / 100.0)
                                         sellPriceInput = "%.2f".format(Locale.US, prod.sellPriceCents / 100.0)
+                                        qtyFocusRequester.requestFocus()
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1041,13 +1265,25 @@ private fun ReceiveInvoiceModal(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(
                                         value = qtyInput,
-                                        onValueChange = { qtyInput = it },
+                                        onValueChange = {
+                                            qtyInput = it
+                                            lineEntryError = null
+                                        },
                                         label = { Text("Qty") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        placeholder = { Text("0") },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { costFocusRequester.requestFocus() }
+                                        ),
                                         singleLine = true,
-                                        modifier = Modifier.weight(0.8f)
+                                        modifier = Modifier
+                                            .weight(0.9f)
+                                            .focusRequester(qtyFocusRequester)
                                     )
-                                    Box(modifier = Modifier.weight(0.85f)) {
+                                    Box(modifier = Modifier.weight(0.9f)) {
                                         OutlinedButton(onClick = { uomMenuOpen = true }, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                                             Text(selectedUom.code)
                                         }
@@ -1062,66 +1298,83 @@ private fun ReceiveInvoiceModal(
                                     }
                                     OutlinedTextField(
                                         value = unitCostInput,
-                                        onValueChange = { unitCostInput = it },
+                                        onValueChange = {
+                                            unitCostInput = it
+                                            lineEntryError = null
+                                        },
                                         label = { Text("Cost/${selectedUom.code}") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        placeholder = { Text("0.00") },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { sellFocusRequester.requestFocus() }
+                                        ),
                                         singleLine = true,
-                                        modifier = Modifier.weight(0.95f)
+                                        modifier = Modifier
+                                            .weight(1.0f)
+                                            .focusRequester(costFocusRequester)
                                     )
                                     val targetSellUom = selectedProduct?.baseUom ?: if (selectedUom.code == "PIECE") "PIECE" else "KG"
                                     OutlinedTextField(
                                         value = sellPriceInput,
-                                        onValueChange = { sellPriceInput = it },
+                                        onValueChange = {
+                                            sellPriceInput = it
+                                            lineEntryError = null
+                                        },
                                         label = { Text("Sell/$targetSellUom") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        placeholder = { Text("0.00") },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Decimal,
+                                            imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { expFocusRequester.requestFocus() }
+                                        ),
                                         singleLine = true,
-                                        modifier = Modifier.weight(0.95f)
+                                        modifier = Modifier
+                                            .weight(1.0f)
+                                            .focusRequester(sellFocusRequester)
                                     )
                                     OutlinedTextField(
                                         value = expiryDaysInput,
-                                        onValueChange = { expiryDaysInput = it },
-                                        label = { Text("Exp(d)") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        singleLine = true,
-                                        modifier = Modifier.width(82.dp)
-                                    )
-                                    val canAddLine = selectedProduct != null || typedProductName.trim().isNotBlank()
-                                    Button(
-                                        enabled = canAddLine,
-                                        colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
-                                        onClick = {
-                                            val prod = selectedProduct
-                                            val customName = if (prod == null) typedProductName.trim() else null
-                                            if (prod == null && customName.isNullOrBlank()) return@Button
-                                            val inferredBaseUom = prod?.baseUom ?: if (selectedUom.code == "PIECE") "PIECE" else "KG"
-                                            val qtyMilli = ((qtyInput.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong()
-                                            val costCents = ((unitCostInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong()
-                                            val parsedSellCents = sellPriceInput.toDoubleOrNull()
-                                                ?.let { (it * 100.0).roundToLong() }
-                                                ?.takeIf { it > 0L }
-                                                ?: prod?.sellPriceCents
-                                            val days = expiryDaysInput.toLongOrNull()
-                                            val expMs = days?.let { System.currentTimeMillis() + TimeUnit.DAYS.toMillis(it) }
-                                            if (qtyMilli > 0L && costCents >= 0L) {
-                                                draftLines.add(
-                                                    UiInvoiceLine(
-                                                        product = prod,
-                                                        pendingProductName = customName,
-                                                        baseUom = inferredBaseUom,
-                                                        qtyMilli = qtyMilli,
-                                                        uomCode = selectedUom.code,
-                                                        factorToBase = selectedUom.factorToBase,
-                                                        unitCostPerInputCents = costCents,
-                                                        expiryDate = expMs,
-                                                        sellPriceCents = parsedSellCents
-                                                    )
-                                                )
-                                            }
+                                        onValueChange = {
+                                            expiryDaysInput = it
+                                            lineEntryError = null
                                         },
-                                        modifier = Modifier.height(54.dp)
-                                    ) {
-                                        Text("+ Add")
-                                    }
+                                        label = { Text("Exp(d)") },
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onDone = { commitEntryLine(refocusProduct = true) }
+                                        ),
+                                        singleLine = true,
+                                        modifier = Modifier
+                                            .width(92.dp)
+                                            .focusRequester(expFocusRequester)
+                                            .onPreviewKeyEvent { event ->
+                                                if (event.type == KeyEventType.KeyUp &&
+                                                    (event.key == Key.Enter || event.key == Key.NumPadEnter)
+                                                ) {
+                                                    commitEntryLine(refocusProduct = true)
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                    )
+                                }
+
+                                if (!lineEntryError.isNullOrBlank()) {
+                                    Text(
+                                        text = lineEntryError!!,
+                                        color = FreshStockColors.ErrorRed,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
 
                                 // Current Draft Item Lines Table
@@ -1439,9 +1692,16 @@ private fun ReceiveInvoiceModal(
                         Button(
                             enabled = (selectedSupplier != null || typedSupplierName.trim().isNotBlank()) &&
                                 invoiceNumber.isNotBlank() &&
-                                draftLines.isNotEmpty(),
+                                (draftLines.isNotEmpty() || isCurrentEntryValid),
                             colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.NavyDark),
-                            onClick = { isReviewStep = true }
+                            onClick = {
+                                if (isCurrentEntryValid) {
+                                    commitEntryLine(refocusProduct = false)
+                                }
+                                if (draftLines.isNotEmpty()) {
+                                    isReviewStep = true
+                                }
+                            }
                         ) {
                             Text("Review Invoice Before Committing ->")
                         }
@@ -1459,7 +1719,7 @@ private fun ReceiveInvoiceModal(
                                 val supId = selectedSupplier?.id
                                 val newSupName = if (supId == null) typedSupplierName.trim().takeIf { it.isNotBlank() } else null
                                 if (supId == null && newSupName == null) return@Button
-                                val drafts = draftLines.map {
+                                val invoiceDraftLines = draftLines.map {
                                     SupplierInvoiceLineDraft(
                                         productId = it.product?.id,
                                         newProductName = if (it.product == null) it.pendingProductName?.trim() else null,
@@ -1472,7 +1732,10 @@ private fun ReceiveInvoiceModal(
                                         sellPriceCents = it.sellPriceCents
                                     )
                                 }
-                                onCommit(supId, newSupName, invoiceNumber, drafts, "", 0L, "UNPAID", "", discountCents)
+                                val finalInvNum = invoiceNumber
+                                val finalDisc = discountCents
+                                drafts.clearPrefix(invPrefix)
+                                onCommit(supId, newSupName, finalInvNum, invoiceDraftLines, "", 0L, "UNPAID", "", finalDisc)
                             }
                         ) {
                             Text("Confirm & Commit Invoice")

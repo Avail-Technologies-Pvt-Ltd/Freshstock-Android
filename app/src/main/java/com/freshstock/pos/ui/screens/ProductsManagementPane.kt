@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,9 +70,11 @@ import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.printing.StockExportHelper
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.SearchablePickerField
 import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.util.Locale
@@ -81,7 +85,7 @@ private enum class ProductViewMode(val label: String) {
 }
 
 /**
- * Products catalog screen: strictly manages item details (Name, SKU, Barcode, Category, Description, Base UOM).
+ * Products catalog screen: strictly manages item details (Name, SKU, Barcode, Category, Base UOM, Tax).
  * Selling price, alert quantities, and POS Active status are managed in Stock.
  */
 @Composable
@@ -111,7 +115,18 @@ fun ProductsManagementPane(
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var showCreateProduct by remember { mutableStateOf(false) }
     var showManageCategories by remember { mutableStateOf(false) }
-    var viewMode by remember { mutableStateOf(ProductViewMode.CARDS) }
+    var viewMode by rememberSaveable { mutableStateOf(ProductViewMode.TABLE) }
+
+    val suggestedSku = remember(products) {
+        val existingSkus = products.map { it.sku.uppercase(Locale.US) }.toSet()
+        var n = products.size + 1
+        var candidate = "PR-${n.toString().padStart(4, '0')}"
+        while (candidate in existingSkus) {
+            n += 1
+            candidate = "PR-${n.toString().padStart(4, '0')}"
+        }
+        candidate
+    }
 
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val context = LocalContext.current
@@ -162,9 +177,9 @@ fun ProductsManagementPane(
                         enabled = filtered.isNotEmpty(),
                         shape = ContinuousRoundedCornerShape(12.dp),
                         onClick = {
-                            val header = "SKU,Barcode,Name,Category,Description,UOM\n"
+                            val header = "SKU,Barcode,Name,Category,UOM\n"
                             val rows = filtered.joinToString("\n") { p ->
-                                "\"${p.sku}\",\"${p.barcode ?: ""}\",\"${p.name}\",\"${categoryMap[p.categoryId]?.name ?: ""}\",\"${p.description.replace("\"", "\"\"")}\",${p.baseUom}"
+                                "\"${p.sku}\",\"${p.barcode ?: ""}\",\"${p.name}\",\"${categoryMap[p.categoryId]?.name ?: ""}\",${p.baseUom}"
                             }
                             StockExportHelper.shareCsvContent(context, "FreshStock_Products.csv", header + rows)
                         }
@@ -251,11 +266,10 @@ fun ProductsManagementPane(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("PRODUCT / SKU", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.8f))
-                        Text("CATEGORY", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.0f))
-                        Text("DESCRIPTION", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.6f))
-                        Text("SELL UOM", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.7f))
-                        Text("ACTIONS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.3f))
+                        Text("PRODUCT / SKU", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(2.2f))
+                        Text("CATEGORY", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.2f))
+                        Text("SELL UOM", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.8f))
+                        Text("ACTIONS", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.4f))
                     }
                 }
             }
@@ -290,7 +304,7 @@ fun ProductsManagementPane(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1.8f)) {
+                            Column(modifier = Modifier.weight(2.2f)) {
                                 Text(prod.name, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
                                 Text(
                                     "SKU: ${prod.sku}${prod.barcode?.let { " | BC: $it" } ?: ""}",
@@ -298,12 +312,11 @@ fun ProductsManagementPane(
                                     color = FreshStockColors.TextSecondary
                                 )
                             }
-                            Text(catName, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextPrimary, modifier = Modifier.weight(1.0f))
-                            Text(prod.description.ifBlank { "-" }, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary, modifier = Modifier.weight(1.6f))
+                            Text(catName, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextPrimary, modifier = Modifier.weight(1.2f))
                             Surface(
                                 color = FreshStockColors.SurfaceMuted,
                                 shape = ContinuousRoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(0.7f)
+                                modifier = Modifier.weight(0.8f)
                             ) {
                                 Text(
                                     prod.baseUom,
@@ -313,7 +326,7 @@ fun ProductsManagementPane(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
-                            Row(modifier = Modifier.weight(1.3f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(modifier = Modifier.weight(1.4f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {
                                     onPrintProductLabel(
                                         ProductLabelPrintData(
@@ -368,9 +381,6 @@ fun ProductsManagementPane(
 
                         Text(prod.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, color = FreshStockColors.NavyDark)
                         Text("SKU: ${prod.sku}${prod.barcode?.let { " | BC: $it" } ?: ""}", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
-                        if (prod.description.isNotBlank()) {
-                            Text(prod.description, style = MaterialTheme.typography.bodySmall, color = FreshStockColors.TextSecondary, maxLines = 2)
-                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -409,11 +419,11 @@ fun ProductsManagementPane(
     if (showCreateProduct) {
         ProductEditorDialog(
             existing = null,
-            existingCount = products.size,
+            suggestedSku = suggestedSku,
             categories = categories,
             onDismiss = { showCreateProduct = false },
-            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, taxBps ->
-                onSaveProduct(null, name, sku, bc, catId, newCatName, desc, baseUom, taxBps)
+            onSave = { name, sku, bc, catId, newCatName, baseUom, taxBps ->
+                onSaveProduct(null, name, sku, bc, catId, newCatName, "", baseUom, taxBps)
                 showCreateProduct = false
             }
         )
@@ -422,11 +432,11 @@ fun ProductsManagementPane(
     editingProduct?.let { target ->
         ProductEditorDialog(
             existing = target,
-            existingCount = products.size,
+            suggestedSku = target.sku,
             categories = categories,
             onDismiss = { editingProduct = null },
-            onSave = { name, sku, bc, catId, newCatName, desc, baseUom, taxBps ->
-                onSaveProduct(target.id, name, sku, bc, catId, newCatName, desc, baseUom, taxBps)
+            onSave = { name, sku, bc, catId, newCatName, baseUom, taxBps ->
+                onSaveProduct(target.id, name, sku, bc, catId, newCatName, "", baseUom, taxBps)
                 editingProduct = null
             }
         )
@@ -563,9 +573,11 @@ private fun CategoriesManagerDialog(
     }
 
     if (showEditDialog) {
+        val drafts = LocalModalDrafts.current
         val target = editingCategory
-        var catName by remember(target) { mutableStateOf(target?.name ?: "") }
-        var sortOrderStr by remember(target) { mutableStateOf((target?.sortOrder ?: (categories.size + 1)).toString()) }
+        val catDraftPrefix = "category_editor:${target?.id ?: "new"}:"
+        var catName by rememberModalDraft("${catDraftPrefix}name") { target?.name ?: "" }
+        var sortOrderStr by rememberModalDraft("${catDraftPrefix}sort") { (target?.sortOrder ?: (categories.size + 1)).toString() }
 
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
@@ -595,6 +607,7 @@ private fun CategoriesManagerDialog(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         onSaveCategory(target?.id, catName, sortOrderStr.toIntOrNull())
+                        drafts.clearPrefix(catDraftPrefix)
                         showEditDialog = false
                     }
                 ) { Text(if (target == null) "Create" else "Update") }
@@ -628,7 +641,7 @@ private fun CategoriesManagerDialog(
 @Composable
 private fun ProductEditorDialog(
     existing: ProductEntity?,
-    existingCount: Int,
+    suggestedSku: String,
     categories: List<CategoryEntity>,
     onDismiss: () -> Unit,
     onSave: (
@@ -637,26 +650,26 @@ private fun ProductEditorDialog(
         barcode: String?,
         categoryId: String?,
         newCategoryName: String?,
-        description: String,
         baseUom: String,
         taxRateBps: Int
     ) -> Unit
 ) {
-    val nextNum = existingCount + 1
-    var name by remember { mutableStateOf(existing?.name ?: "Premium Cut #$nextNum") }
-    var sku by remember { mutableStateOf(existing?.sku ?: "CUT-${nextNum.toString().padStart(3, '0')}") }
-    var barcode by remember { mutableStateOf(existing?.barcode ?: "200000${(1000 + nextNum)}") }
-    var description by remember { mutableStateOf(existing?.description ?: "Fresh chilled grade-A carcass cut") }
+    val drafts = LocalModalDrafts.current
+    val draftPrefix = "product_editor:${existing?.id ?: "new"}:"
+    var name by rememberModalDraft("${draftPrefix}name") { existing?.name ?: "" }
+    var sku by rememberModalDraft("${draftPrefix}sku") { existing?.sku ?: suggestedSku }
+    var barcode by rememberModalDraft("${draftPrefix}barcode") { existing?.barcode ?: "" }
     val initialCat = remember(existing, categories) {
-        existing?.categoryId?.let { id -> categories.firstOrNull { it.id == id } } ?: categories.firstOrNull()
+        existing?.categoryId?.let { id -> categories.firstOrNull { it.id == id } }
     }
-    var selectedCategory by remember { mutableStateOf<CategoryEntity?>(initialCat) }
-    var typedCatName by remember { mutableStateOf(initialCat?.name ?: "") }
-    var baseUom by remember { mutableStateOf(existing?.baseUom ?: "KG") }
-    var taxPctInput by remember {
-        mutableStateOf(
-            if ((existing?.taxRateBps ?: 0) > 0) "%.2f".format(Locale.US, (existing?.taxRateBps ?: 0) / 100.0) else "0"
-        )
+    var selectedCategoryId by rememberModalDraft("${draftPrefix}catId") { initialCat?.id }
+    val selectedCategory = remember(selectedCategoryId, categories) {
+        selectedCategoryId?.let { id -> categories.firstOrNull { it.id == id } }
+    }
+    var typedCatName by rememberModalDraft("${draftPrefix}typedCat") { initialCat?.name ?: "" }
+    var baseUom by rememberModalDraft("${draftPrefix}baseUom") { existing?.baseUom ?: "KG" }
+    var taxPctInput by rememberModalDraft("${draftPrefix}taxPct") {
+        existing?.takeIf { it.taxRateBps > 0 }?.let { "%.2f".format(Locale.US, it.taxRateBps / 100.0) } ?: ""
     }
 
     val scrollState = rememberScrollState()
@@ -672,6 +685,7 @@ private fun ProductEditorDialog(
             modifier = Modifier
                 .widthIn(min = 600.dp, max = 780.dp)
                 .fillMaxHeight(0.86f)
+                .imePadding()
                 .padding(16.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -706,10 +720,31 @@ private fun ProductEditorDialog(
                         .padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Product Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Product Name") },
+                        placeholder = { Text("Enter product name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(value = sku, onValueChange = { sku = it }, label = { Text("SKU") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = barcode, onValueChange = { barcode = it }, label = { Text("Barcode (optional)") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(
+                            value = sku,
+                            onValueChange = { sku = it },
+                            label = { Text("SKU") },
+                            placeholder = { Text("Enter SKU") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = barcode,
+                            onValueChange = { barcode = it },
+                            label = { Text("Barcode (optional)") },
+                            placeholder = { Text("Optional barcode") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
                     SearchablePickerField(
@@ -717,6 +752,7 @@ private fun ProductEditorDialog(
                         placeholder = "Type category name...",
                         items = categories,
                         selectedItem = selectedCategory,
+                        initialQuery = typedCatName,
                         allowCustomText = true,
                         itemKey = { it.id },
                         itemTitle = { it.name },
@@ -727,17 +763,15 @@ private fun ProductEditorDialog(
                             typedCatName = q
                             val cur = selectedCategory
                             if (cur != null && !cur.name.equals(q.trim(), ignoreCase = true)) {
-                                selectedCategory = null
+                                selectedCategoryId = null
                             }
                         },
                         onSelect = { cat ->
-                            selectedCategory = cat
+                            selectedCategoryId = cat.id
                             typedCatName = cat.name
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
-
-                    OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Cut / Item Description") }, modifier = Modifier.fillMaxWidth())
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1.3f)) {
@@ -748,6 +782,7 @@ private fun ProductEditorDialog(
                             value = taxPctInput,
                             onValueChange = { taxPctInput = it },
                             label = { Text("Tax Rate (%)") },
+                            placeholder = { Text("0") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(0.7f)
@@ -766,7 +801,8 @@ private fun ProductEditorDialog(
                             val resolvedId = selectedCategory?.id
                             val resolvedNewName = if (resolvedId == null) typedCatName.trim().takeIf { it.isNotBlank() } else null
                             val parsedTaxBps = ((taxPctInput.toDoubleOrNull() ?: 0.0) * 100.0).toInt().coerceIn(0, 10_000)
-                            onSave(name, sku, barcode, resolvedId, resolvedNewName, description, baseUom, parsedTaxBps)
+                            drafts.clearPrefix(draftPrefix)
+                            onSave(name, sku, barcode, resolvedId, resolvedNewName, baseUom, parsedTaxBps)
                         }
                     ) { Text("Save Product") }
                 }

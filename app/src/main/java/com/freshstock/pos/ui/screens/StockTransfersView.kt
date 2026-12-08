@@ -58,6 +58,10 @@ import com.freshstock.pos.domain.repository.IncomingTransferLineDraft
 import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.LocalModalDrafts
+import com.freshstock.pos.ui.components.rememberModalDraft
+import com.freshstock.pos.ui.components.rememberModalDraftList
+import com.freshstock.pos.ui.components.rememberModalDraftMap
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -255,15 +259,17 @@ fun DispatchTransferDialog(
     onDismiss: () -> Unit,
     onDispatch: (destName: String, destCode: String, driver: String, vehicle: String, notes: String, lines: List<TransferDispatchLineDraft>) -> Unit
 ) {
+    val drafts = LocalModalDrafts.current
+    val prefix = "transfer_dispatch:"
     val prodMap = remember(products) { products.associateBy { it.id } }
     val available = remember(activeBatches) { activeBatches.filter { it.status == "ACTIVE" && it.remainingBaseQty > 0L } }
-    var destName by remember { mutableStateOf("Avondale Butchery Branch") }
-    var destCode by remember { mutableStateOf("BR02") }
-    var driver by remember { mutableStateOf("Tatenda Mwanza") }
-    var vehicle by remember { mutableStateOf("AGX 4412 (Chiller Van)") }
-    var notes by remember { mutableStateOf("Chilled FIFO batch transfer between branches") }
-    val selected = remember { mutableStateMapOf<String, Boolean>() }
-    val qtyInputs = remember { mutableStateMapOf<String, String>() }
+    var destName by rememberModalDraft("${prefix}destName") { "Avondale Butchery Branch" }
+    var destCode by rememberModalDraft("${prefix}destCode") { "BR02" }
+    var driver by rememberModalDraft("${prefix}driver") { "Tatenda Mwanza" }
+    var vehicle by rememberModalDraft("${prefix}vehicle") { "AGX 4412 (Chiller Van)" }
+    var notes by rememberModalDraft("${prefix}notes") { "Chilled FIFO batch transfer between branches" }
+    val selected = rememberModalDraftMap<String, Boolean>("${prefix}selected")
+    val qtyInputs = rememberModalDraftMap<String, String>("${prefix}qtyInputs")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -318,7 +324,10 @@ fun DispatchTransferDialog(
             Button(
                 enabled = destName.isNotBlank() && lines.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onDispatch(destName, destCode, driver, vehicle, notes, lines) }
+                onClick = {
+                    drafts.clearPrefix(prefix)
+                    onDispatch(destName, destCode, driver, vehicle, notes, lines)
+                }
             ) { Text("Dispatch (${lines.size} lot)") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -332,18 +341,20 @@ fun ReceiveIncomingTransferDialog(
     onDismiss: () -> Unit,
     onReceive: (srcName: String, srcCode: String, refNum: String, driver: String, vehicle: String, notes: String, lines: List<IncomingTransferLineDraft>) -> Unit
 ) {
-    var srcName by remember { mutableStateOf("Borrowdale Hub") }
-    var srcCode by remember { mutableStateOf("BR03") }
-    var refNum by remember { mutableStateOf("TR-IN-${(System.currentTimeMillis() % 100000)}") }
-    var driver by remember { mutableStateOf("Farai Dube") }
-    var vehicle by remember { mutableStateOf("ADZ 8801") }
-    var notes by remember { mutableStateOf("Chilled incoming peer branch restock") }
-    var selProd by remember { mutableStateOf(products.firstOrNull()) }
+    val drafts = LocalModalDrafts.current
+    val prefix = "transfer_incoming:"
+    var srcName by rememberModalDraft("${prefix}srcName") { "Borrowdale Hub" }
+    var srcCode by rememberModalDraft("${prefix}srcCode") { "BR03" }
+    var refNum by rememberModalDraft("${prefix}refNum") { "TR-IN-${(System.currentTimeMillis() % 100000)}" }
+    var driver by rememberModalDraft("${prefix}driver") { "Farai Dube" }
+    var vehicle by rememberModalDraft("${prefix}vehicle") { "ADZ 8801" }
+    var notes by rememberModalDraft("${prefix}notes") { "Chilled incoming peer branch restock" }
+    var selProd by rememberModalDraft("${prefix}selProd") { products.firstOrNull() }
     var prodMenu by remember { mutableStateOf(false) }
-    var qtyText by remember { mutableStateOf("10.000") }
-    var costText by remember { mutableStateOf("7.20") }
-    var batchCodeText by remember { mutableStateOf("") }
-    val lines = remember { mutableStateListOf<Pair<ProductEntity, IncomingTransferLineDraft>>() }
+    var qtyText by rememberModalDraft("${prefix}qtyText") { "10.000" }
+    var costText by rememberModalDraft("${prefix}costText") { "7.20" }
+    var batchCodeText by rememberModalDraft("${prefix}batchCode") { "" }
+    val lines = rememberModalDraftList<Pair<ProductEntity, IncomingTransferLineDraft>>("${prefix}lines")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -401,7 +412,11 @@ fun ReceiveIncomingTransferDialog(
             Button(
                 enabled = srcName.isNotBlank() && lines.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onReceive(srcName, srcCode, refNum, driver, vehicle, notes, lines.map { it.second }) }
+                onClick = {
+                    val savedLines = lines.map { it.second }
+                    drafts.clearPrefix(prefix)
+                    onReceive(srcName, srcCode, refNum, driver, vehicle, notes, savedLines)
+                }
             ) { Text("Receive & Restock (${lines.size})") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -415,12 +430,12 @@ fun ConfirmTransferDeliveryDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<TransferReceiveLineDraft>, inspectionNotes: String) -> Unit
 ) {
-    val qtyInputs = remember(items) {
-        mutableStateMapOf<String, String>().apply {
-            items.forEach { put(it.id, "%.3f".format(Locale.US, it.qtyDispatchedMilli / 1000.0)) }
-        }
+    val drafts = LocalModalDrafts.current
+    val prefix = "transfer_confirm:${transfer.id}:"
+    val qtyInputs = rememberModalDraftMap("${prefix}qtyInputs") {
+        items.associate { it.id to "%.3f".format(Locale.US, it.qtyDispatchedMilli / 1000.0) }
     }
-    var inspectionNotes by remember { mutableStateOf("Delivered chilled & signed off by receiving store") }
+    var inspectionNotes by rememberModalDraft("${prefix}notes") { "Delivered chilled & signed off by receiving store" }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -454,6 +469,7 @@ fun ConfirmTransferDeliveryDialog(
                         val milli = (((qtyInputs[item.id] ?: "0").toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong().coerceAtLeast(0L)
                         TransferReceiveLineDraft(item.id, milli, if (milli != item.qtyDispatchedMilli) "Weight variance on receipt" else "")
                     }
+                    drafts.clearPrefix(prefix)
                     onConfirm(rec, inspectionNotes)
                 }
             ) { Text("Mark Delivered") }

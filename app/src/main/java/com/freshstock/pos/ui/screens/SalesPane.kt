@@ -64,8 +64,10 @@ fun SalesPane(
     }
 
     val completedItems = remember(filtered) { filtered.filter { it.saleStatus == "COMPLETED" } }
+    val voidedItems = remember(filtered) { filtered.filter { it.saleStatus == "VOIDED" } }
     val totalMassKg = remember(completedItems) { completedItems.sumOf { it.baseQtySold } / 1000.0 }
     val totalUsdCents = remember(completedItems) { completedItems.sumOf { it.lineTotalCents } }
+    val voidedUsdCents = remember(voidedItems) { voidedItems.sumOf { it.lineTotalCents } }
 
     val listState = rememberLazyListState()
     LazyColumn(
@@ -81,6 +83,12 @@ fun SalesPane(
                 SalesStatPill("Individual Item Sales", "${completedItems.size}", FreshStockColors.NavyDark, Modifier.weight(1f))
                 SalesStatPill("Total Mass Sold", "%.3f kg".format(Locale.US, totalMassKg), FreshStockColors.GreenTeal, Modifier.weight(1f))
                 SalesStatPill("Item Revenue ($baseCurrencyCode)", "$baseCurrencyCode %.2f".format(Locale.US, totalUsdCents / 100.0), FreshStockColors.GreenPrimary, Modifier.weight(1f))
+                SalesStatPill(
+                    "Voided Item Sales",
+                    "${voidedItems.size} ($baseCurrencyCode ${"%.2f".format(Locale.US, voidedUsdCents / 100.0)})",
+                    if (voidedItems.isNotEmpty()) FreshStockColors.ErrorRed else FreshStockColors.TextSecondary,
+                    Modifier.weight(1f)
+                )
             }
         }
 

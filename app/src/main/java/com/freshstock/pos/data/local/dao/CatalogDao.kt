@@ -42,6 +42,15 @@ interface CatalogDao {
     @Query("SELECT * FROM products ORDER BY name ASC")
     suspend fun getAllProductsOnce(): List<ProductEntity>
 
+    @Query("SELECT * FROM products WHERE LOWER(TRIM(sku)) = LOWER(TRIM(:sku)) LIMIT 1")
+    suspend fun getProductBySkuIgnoreCase(sku: String): ProductEntity?
+
+    @Query("SELECT * FROM categories ORDER BY sort_order ASC, name ASC")
+    suspend fun getAllCategoriesOnce(): List<CategoryEntity>
+
+    @Query("DELETE FROM products")
+    suspend fun deleteAllProducts()
+
     @Query("SELECT * FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM(:name)) LIMIT 1")
     suspend fun getProductByNameIgnoreCase(name: String): ProductEntity?
 

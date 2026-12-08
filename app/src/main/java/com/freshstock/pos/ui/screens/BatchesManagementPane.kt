@@ -62,7 +62,9 @@ import com.freshstock.pos.data.local.entity.SupplierEntity
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.printing.ProductLabelPrintData
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -276,13 +278,15 @@ fun BatchesManagementPane(
     }
 
     adjustBatchTarget?.let { batch ->
+        val drafts = LocalModalDrafts.current
+        val adjPrefix = "batch_adjust:${batch.id}:"
         val prod = productMap[batch.productId]
         val uom = prod?.baseUom ?: "KG"
-        var isIncrease by remember { mutableStateOf(false) }
-        var qtyText by remember { mutableStateOf("1.000") }
-        var selectedReason by remember { mutableStateOf(adjustmentReasons.firstOrNull()) }
+        var isIncrease by rememberModalDraft("${adjPrefix}isIncrease") { false }
+        var qtyText by rememberModalDraft("${adjPrefix}qty") { "1.000" }
+        var selectedReason by rememberModalDraft("${adjPrefix}reason") { adjustmentReasons.firstOrNull() }
         var reasonMenu by remember { mutableStateOf(false) }
-        var notes by remember { mutableStateOf("Batch physical verification count") }
+        var notes by rememberModalDraft("${adjPrefix}notes") { "Batch physical verification count" }
 
         AlertDialog(
             onDismissRequest = { adjustBatchTarget = null },
@@ -325,6 +329,7 @@ fun BatchesManagementPane(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         onRecordBatchAdjustment(batch.id, isIncrease, qtyMilli, selectedReason?.id, selectedReason?.name ?: "Manual Batch Adjustment", notes)
+                        drafts.clearPrefix(adjPrefix)
                         adjustBatchTarget = null
                     }
                 ) { Text("Save Adjustment") }
@@ -334,15 +339,17 @@ fun BatchesManagementPane(
     }
 
     returnBatchTarget?.let { batch ->
+        val drafts = LocalModalDrafts.current
+        val retPrefix = "batch_return:${batch.id}:"
         val prod = productMap[batch.productId]
         val uom = prod?.baseUom ?: "KG"
-        var selectedSupplier by remember { mutableStateOf(suppliers.firstOrNull()) }
+        var selectedSupplier by rememberModalDraft("${retPrefix}supplier") { suppliers.firstOrNull() }
         var supMenu by remember { mutableStateOf(false) }
-        var selectedReason by remember { mutableStateOf(returnReasons.firstOrNull()) }
+        var selectedReason by rememberModalDraft("${retPrefix}reason") { returnReasons.firstOrNull() }
         var reasonMenu by remember { mutableStateOf(false) }
-        var qtyText by remember { mutableStateOf("%.3f".format(Locale.US, minOf(batch.remainingBaseQty, 2000L) / 1000.0)) }
-        var createCredit by remember { mutableStateOf(true) }
-        var notes by remember { mutableStateOf("Returned to supplier during cold-room QC check") }
+        var qtyText by rememberModalDraft("${retPrefix}qty") { "%.3f".format(Locale.US, minOf(batch.remainingBaseQty, 2000L) / 1000.0) }
+        var createCredit by rememberModalDraft("${retPrefix}credit") { true }
+        var notes by rememberModalDraft("${retPrefix}notes") { "Returned to supplier during cold-room QC check" }
 
         AlertDialog(
             onDismissRequest = { returnBatchTarget = null },
@@ -392,6 +399,7 @@ fun BatchesManagementPane(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.ErrorRed),
                     onClick = {
                         onRecordReturnOut(batch.id, qtyMilli, selectedSupplier?.id, selectedReason?.id, selectedReason?.name ?: "Supplier Return", createCredit, notes)
+                        drafts.clearPrefix(retPrefix)
                         returnBatchTarget = null
                     }
                 ) { Text("Confirm Return Out") }

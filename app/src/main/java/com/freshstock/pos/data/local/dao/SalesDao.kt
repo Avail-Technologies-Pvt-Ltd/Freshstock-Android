@@ -74,6 +74,59 @@ interface SalesDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertPayments(payments: List<PaymentEntity>)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSale(sale: SaleEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSaleItems(items: List<SaleItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPayments(payments: List<PaymentEntity>)
+
+    @Query("SELECT * FROM sales ORDER BY sold_at DESC")
+    suspend fun getAllSalesOnce(): List<SaleEntity>
+
+    @Query("SELECT * FROM sales WHERE LOWER(TRIM(receipt_number)) = LOWER(TRIM(:receiptNumber)) LIMIT 1")
+    suspend fun getSaleByReceiptNumberIgnoreCase(receiptNumber: String): SaleEntity?
+
+    @Query("SELECT * FROM payments ORDER BY paid_at DESC")
+    suspend fun getAllPaymentsOnce(): List<PaymentEntity>
+
+    @Query(
+        """
+        SELECT
+            si.id AS id,
+            si.sale_id AS sale_id,
+            s.receipt_number AS receipt_number,
+            si.product_id AS product_id,
+            si.product_name AS product_name,
+            si.input_qty_milli AS input_qty_milli,
+            si.input_uom_code AS input_uom_code,
+            si.base_qty_sold AS base_qty_sold,
+            si.unit_price_cents AS unit_price_cents,
+            si.line_total_cents AS line_total_cents,
+            si.fifo_cost_cents AS fifo_cost_cents,
+            s.status AS sale_status,
+            s.currency_code AS currency_code,
+            s.exchange_rate AS exchange_rate,
+            s.sold_at AS sold_at,
+            s.cashier_id AS cashier_id
+        FROM sale_items si
+        INNER JOIN sales s ON s.id = si.sale_id
+        ORDER BY s.sold_at DESC
+        """
+    )
+    suspend fun getAllSaleItemsWithHeaderOnce(): List<SaleItemWithHeaderRow>
+
+    @Query("DELETE FROM payments WHERE sale_id = :saleId")
+    suspend fun deletePaymentsForSale(saleId: String)
+
+    @Query("DELETE FROM sale_items")
+    suspend fun deleteAllSaleItems()
+
+    @Query("DELETE FROM sales")
+    suspend fun deleteAllSales()
+
     @Query("SELECT * FROM sales WHERE id = :saleId LIMIT 1")
     suspend fun getSaleById(saleId: String): SaleEntity?
 

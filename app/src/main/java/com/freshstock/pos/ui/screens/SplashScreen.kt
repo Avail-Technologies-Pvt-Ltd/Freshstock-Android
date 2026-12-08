@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import com.freshstock.pos.R
 import com.freshstock.pos.ui.theme.ContinuousRoundedCornerShape
 import com.freshstock.pos.ui.theme.FreshStockColors
-import kotlinx.coroutines.delay
 
 @Composable
 fun SplashScreen(
@@ -113,11 +112,9 @@ fun SplashScreen(
     }
 
     LaunchedEffect(isAppReady) {
-        delay(2200L)
-        while (!isAppReady) {
-            delay(100L)
+        if (isAppReady) {
+            onSplashComplete()
         }
-        onSplashComplete()
     }
 
     Box(

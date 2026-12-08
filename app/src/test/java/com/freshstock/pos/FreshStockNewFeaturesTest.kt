@@ -1,5 +1,6 @@
 package com.freshstock.pos
 
+import com.freshstock.pos.data.csv.CsvCodec
 import com.freshstock.pos.data.local.dao.ProductStockValuationRow
 import com.freshstock.pos.data.local.entity.DeviceConfigEntity
 import com.freshstock.pos.data.local.entity.InventoryBatchEntity
@@ -24,6 +25,7 @@ import com.freshstock.pos.ui.isOtpCredentialValid
 import com.freshstock.pos.ui.shouldShowSubscriptionNavPill
 import com.freshstock.pos.ui.screens.subscriptionSettingsBadgeLabel
 import com.freshstock.pos.ui.components.AlertKind
+import com.freshstock.pos.ui.components.ModalDraftStore
 import com.freshstock.pos.ui.components.buildFreshAlerts
 import com.freshstock.pos.ui.components.formatAlertsForWhatsApp
 import com.freshstock.pos.ui.components.localMillisToUtcDatePickerMillis
@@ -300,11 +302,52 @@ class FreshStockNewFeaturesTest {
     @Test
     fun portalPasswordHasherMatchesDjangoPbkdf2Format() {
         val hashed = PortalPasswordHasher.hash("Butchery#2026", explicitSalt = "abcdefghijklmnopqrstuv")
-        assertTrue(hashed.startsWith("pbkdf2_sha256\$720000\$abcdefghijklmnopqrstuv\$"))
+        assertTrue(hashed.startsWith("pbkdf2_sha256\$${PortalPasswordHasher.DEFAULT_ITERATIONS}\$abcdefghijklmnopqrstuv\$"))
         assertTrue(PortalPasswordHasher.isDjangoHash(hashed))
+        assertFalse(PortalPasswordHasher.needsIterationRehash(hashed))
         assertTrue(PortalPasswordHasher.verify("Butchery#2026", hashed))
         assertFalse(PortalPasswordHasher.verify("wrong-pass", hashed))
         assertTrue(PortalPasswordHasher.verify("1234", "1234"))
+        assertTrue(PortalPasswordHasher.needsIterationRehash("1234"))
+
+        // Legacy 720,000-iteration Django hashes still verify and are flagged for fast rehash
+        val legacy720k = PortalPasswordHasher.hash("Butchery#2026", iterations = 720_000, explicitSalt = "abcdefghijklmnopqrstuv")
+        assertTrue(PortalPasswordHasher.verify("Butchery#2026", legacy720k))
+        assertTrue(PortalPasswordHasher.needsIterationRehash(legacy720k))
+    }
+
+    @Test
+    fun modalDraftStorePreservesValuesAndClearsByPrefix() {
+        val store = ModalDraftStore()
+        assertEquals("PR-0001", store.getOrPut("product_editor:new:sku") { "PR-0001" })
+        store.set("product_editor:new:name", "Prime Rump")
+        store.set("pay_invoice:inv1:amt", "45.50")
+
+        // Closing modal does not clear values
+        assertEquals("Prime Rump", store.getOrPut("product_editor:new:name") { "" })
+        assertEquals("45.50", store.getOrPut("pay_invoice:inv1:amt") { "0.00" })
+
+        // Saving product clears only product_editor:new: keys
+        store.clearPrefix("product_editor:new:")
+        assertEquals("", store.getOrPut("product_editor:new:name") { "" })
+        assertEquals("45.50", store.getOrPut("pay_invoice:inv1:amt") { "0.00" })
+
+        store.clearAll()
+        assertFalse(store.hasKey("pay_invoice:inv1:amt"))
+    }
+
+    @Test
+    fun csvCodecRoundTripsQuotedCommasAndBom() {
+        val row = CsvCodec.formatRow(listOf("PR-0001", "Beef, \"Prime\" Cut", "11.50"))
+        assertEquals("PR-0001,\"Beef, \"\"Prime\"\" Cut\",11.50", row)
+
+        val csv = "\uFEFFSKU,Product Name,Sell Price\r\n$row\r\n"
+        val (headers, maps) = CsvCodec.toMaps(csv)
+        assertEquals(listOf("sku", "product_name", "sell_price"), headers)
+        assertEquals(1, maps.size)
+        assertEquals("PR-0001", maps[0]["sku"])
+        assertEquals("Beef, \"Prime\" Cut", maps[0]["product_name"])
+        assertEquals("11.50", maps[0]["sell_price"])
     }
 
     @Test

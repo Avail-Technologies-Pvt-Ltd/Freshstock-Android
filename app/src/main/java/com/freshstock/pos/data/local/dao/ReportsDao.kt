@@ -13,6 +13,7 @@ import com.freshstock.pos.data.local.entity.SyncOutboxEntity
 data class DayEndSalesTotalsRow(
     @ColumnInfo(name = "tx_count") val txCount: Int,
     @ColumnInfo(name = "void_count") val voidCount: Int,
+    @ColumnInfo(name = "voided_sales_cents") val voidedSalesCents: Long = 0L,
     @ColumnInfo(name = "gross_sales_cents") val grossSalesCents: Long,
     @ColumnInfo(name = "discount_cents") val discountCents: Long,
     @ColumnInfo(name = "net_sales_cents") val netSalesCents: Long,
@@ -104,7 +105,8 @@ data class SalesKpiSummaryRow(
     @ColumnInfo(name = "completed_count") val completedCount: Int,
     @ColumnInfo(name = "voided_count") val voidedCount: Int,
     @ColumnInfo(name = "net_sales_cents") val netSalesCents: Long,
-    @ColumnInfo(name = "fifo_cogs_cents") val fifoCogsCents: Long
+    @ColumnInfo(name = "fifo_cogs_cents") val fifoCogsCents: Long,
+    @ColumnInfo(name = "voided_sales_cents") val voidedSalesCents: Long = 0L
 )
 
 data class ShrinkageLossSummaryRow(
@@ -339,7 +341,8 @@ interface ReportsDao {
             COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_count,
             COALESCE(SUM(CASE WHEN status = 'VOIDED' THEN 1 ELSE 0 END), 0) AS voided_count,
             COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN total_cents ELSE 0 END), 0) AS net_sales_cents,
-            COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN total_fifo_cost_cents ELSE 0 END), 0) AS fifo_cogs_cents
+            COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN total_fifo_cost_cents ELSE 0 END), 0) AS fifo_cogs_cents,
+            COALESCE(SUM(CASE WHEN status = 'VOIDED' THEN total_cents ELSE 0 END), 0) AS voided_sales_cents
         FROM sales
         WHERE sold_at BETWEEN :startMs AND :endMs
         """
@@ -473,6 +476,7 @@ interface ReportsDao {
         SELECT
             COALESCE(SUM(CASE WHEN s.status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS tx_count,
             COALESCE(SUM(CASE WHEN s.status = 'VOIDED' THEN 1 ELSE 0 END), 0) AS void_count,
+            COALESCE(SUM(CASE WHEN s.status = 'VOIDED' THEN s.total_cents ELSE 0 END), 0) AS voided_sales_cents,
             COALESCE(SUM(CASE WHEN s.status = 'COMPLETED' THEN s.subtotal_cents ELSE 0 END), 0) AS gross_sales_cents,
             COALESCE(SUM(CASE WHEN s.status = 'COMPLETED' THEN s.discount_cents ELSE 0 END), 0) AS discount_cents,
             COALESCE(SUM(CASE WHEN s.status = 'COMPLETED' THEN s.total_cents ELSE 0 END), 0) AS net_sales_cents,

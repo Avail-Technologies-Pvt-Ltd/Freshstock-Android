@@ -308,7 +308,9 @@ class TabletSyncClient @Inject constructor(
                 method = "POST",
                 urlStr = "${config.apiBaseUrl.trimEnd('/')}/api/v1/sync/otp-verify",
                 token = config.deviceToken,
-                body = body.toString()
+                body = body.toString(),
+                connectTimeoutMs = 3_500,
+                readTimeoutMs = 4_000
             )
             val u = JSONObject(raw).getJSONObject("user")
             val fullName = u.getString("fullName")
@@ -625,11 +627,18 @@ class TabletSyncClient @Inject constructor(
         latestTokenCode = latestTokenCode
     )
 
-    private fun executeHttp(method: String, urlStr: String, token: String?, body: String?): String {
+    private fun executeHttp(
+        method: String,
+        urlStr: String,
+        token: String?,
+        body: String?,
+        connectTimeoutMs: Int = 10_000,
+        readTimeoutMs: Int = 15_000
+    ): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = method
-            connectTimeout = 10_000
-            readTimeout = 15_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             setRequestProperty("Accept", "application/json")
             if (!token.isNullOrBlank()) {
                 setRequestProperty("x-device-token", token)

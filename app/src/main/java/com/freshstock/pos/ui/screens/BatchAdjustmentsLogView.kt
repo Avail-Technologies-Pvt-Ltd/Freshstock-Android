@@ -46,6 +46,8 @@ import com.freshstock.pos.data.local.entity.ProductEntity
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.printing.StockExportHelper
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.LocalModalDrafts
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -216,9 +218,11 @@ fun NewAdjustmentReasonDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, type: String, description: String) -> Unit
 ) {
-    var name by remember { mutableStateOf("Carcass Yield Recalculation") }
-    var type by remember { mutableStateOf("BOTH") }
-    var description by remember { mutableStateOf("Cold-room variance after primal breakup") }
+    val drafts = LocalModalDrafts.current
+    val prefix = "adj_reason:"
+    var name by rememberModalDraft("${prefix}name") { "Carcass Yield Recalculation" }
+    var type by rememberModalDraft("${prefix}type") { "BOTH" }
+    var description by rememberModalDraft("${prefix}desc") { "Cold-room variance after primal breakup" }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -238,7 +242,10 @@ fun NewAdjustmentReasonDialog(
             Button(
                 enabled = name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onSave(name, type, description) }
+                onClick = {
+                    drafts.clearPrefix(prefix)
+                    onSave(name, type, description)
+                }
             ) { Text("Save Reason") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

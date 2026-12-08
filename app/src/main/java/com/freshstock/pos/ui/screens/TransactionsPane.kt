@@ -59,8 +59,11 @@ import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.domain.repository.CustomerReturnItemDraft
 import com.freshstock.pos.ui.RolePermissions
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
+import com.freshstock.pos.ui.components.rememberModalDraftMap
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -115,6 +118,10 @@ fun TransactionsPane(
             searchQuery.isBlank() || s.receiptNumber.contains(searchQuery, ignoreCase = true)
         }
     }
+    val completedTx = remember(filteredTx) { filteredTx.filter { it.status.equals("COMPLETED", ignoreCase = true) } }
+    val voidedTx = remember(filteredTx) { filteredTx.filter { it.status.equals("VOIDED", ignoreCase = true) } }
+    val completedTotalCents = remember(completedTx) { completedTx.sumOf { it.totalCents } }
+    val voidedTotalCents = remember(voidedTx) { voidedTx.sumOf { it.totalCents } }
     val filteredPay = remember(payments, searchQuery) {
         payments.filter { p ->
             searchQuery.isBlank() ||
@@ -137,6 +144,48 @@ fun TransactionsPane(
             .padding(end = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Card(
+                    shape = ContinuousRoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
+                    border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Completed Receipts", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
+                        Text("${completedTx.size} ($baseCurrencyCode ${"%.2f".format(Locale.US, completedTotalCents / 100.0)})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FreshStockColors.GreenPrimary)
+                    }
+                }
+                Card(
+                    shape = ContinuousRoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
+                    border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Voided Transactions", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
+                        Text(
+                            "${voidedTx.size} ($baseCurrencyCode ${"%.2f".format(Locale.US, voidedTotalCents / 100.0)})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (voidedTx.isNotEmpty()) FreshStockColors.ErrorRed else FreshStockColors.TextSecondary
+                        )
+                    }
+                }
+                Card(
+                    shape = ContinuousRoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = FreshStockColors.GlassSurface),
+                    border = BorderStroke(1.dp, FreshStockColors.BorderLight),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("Payment Tenders", style = MaterialTheme.typography.labelSmall, color = FreshStockColors.TextSecondary)
+                        Text("${filteredPay.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = FreshStockColors.NavyDark)
+                    }
+                }
+            }
+        }
         if (allowedTabs.size > 1) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -333,7 +382,9 @@ fun TransactionsPane(
     }
 
     voidTarget?.let { sale ->
-        var reason by remember { mutableStateOf("Customer return / mistake") }
+        val drafts = LocalModalDrafts.current
+        val voidPrefix = "void_sale:${sale.id}:"
+        var reason by rememberModalDraft("${voidPrefix}reason") { "Customer return / mistake" }
         FreshSweetConfirmDialog(
             visible = true,
             type = SweetAlertType.ERROR,
@@ -343,6 +394,7 @@ fun TransactionsPane(
             confirmColor = FreshStockColors.ErrorRed,
             onConfirm = {
                 onVoidSale(sale.id, reason)
+                drafts.clearPrefix(voidPrefix)
                 voidTarget = null
             },
             onDismiss = { voidTarget = null },
@@ -359,22 +411,20 @@ fun TransactionsPane(
     }
 
     returnTarget?.let { sale ->
+        val modalDrafts = LocalModalDrafts.current
+        val retPrefix = "customer_return:${sale.id}:"
         val lines = itemsBySale[sale.id].orEmpty()
-        val selectedMap = remember(lines) { mutableStateMapOf<String, Boolean>() }
-        val qtyMap = remember(lines) {
-            mutableStateMapOf<String, String>().apply {
-                lines.forEach { put(it.id, "%.3f".format(Locale.US, it.baseQtySold / 1000.0)) }
-            }
+        val selectedMap = rememberModalDraftMap<String, Boolean>("${retPrefix}selected")
+        val qtyMap = rememberModalDraftMap("${retPrefix}qty") {
+            lines.associate { it.id to "%.3f".format(Locale.US, it.baseQtySold / 1000.0) }
         }
-        val restockMap = remember(lines) {
-            mutableStateMapOf<String, Boolean>().apply {
-                lines.forEach { put(it.id, true) }
-            }
+        val restockMap = rememberModalDraftMap("${retPrefix}restock") {
+            lines.associate { it.id to true }
         }
-        var reasonName by remember { mutableStateOf(returnReasons.lastOrNull()?.name ?: "Customer Quality Return") }
+        var reasonName by rememberModalDraft("${retPrefix}reason") { returnReasons.lastOrNull()?.name ?: "Customer Quality Return" }
         var reasonMenu by remember { mutableStateOf(false) }
-        var notes by remember { mutableStateOf("Partial receipt return & credit note") }
-        var refundPaidNow by remember { mutableStateOf(true) }
+        var notes by rememberModalDraft("${retPrefix}notes") { "Partial receipt return & credit note" }
+        var refundPaidNow by rememberModalDraft("${retPrefix}refundNow") { true }
 
         val drafts = lines.mapNotNull { l ->
             if (selectedMap[l.id] != true) return@mapNotNull null
@@ -457,6 +507,7 @@ fun TransactionsPane(
                     colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
                     onClick = {
                         onIssueCreditNote(sale.id, drafts, reasonName, notes, refundPaidNow)
+                        modalDrafts.clearPrefix(retPrefix)
                         returnTarget = null
                     }
                 ) { Text("Issue Credit Note (${drafts.size})") }

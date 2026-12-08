@@ -54,6 +54,8 @@ import com.freshstock.pos.data.local.entity.SupplierInvoiceEntity
 import com.freshstock.pos.domain.fifo.UomConverter
 import com.freshstock.pos.printing.StockExportHelper
 import com.freshstock.pos.ui.RolePermissions
+import com.freshstock.pos.ui.components.LocalModalDrafts
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -321,11 +323,13 @@ fun AddSupplierCreditNoteDialog(
     onDismiss: () -> Unit,
     onSave: (supplierId: String?, invoiceId: String?, amountCents: Long, reasonName: String, notes: String) -> Unit
 ) {
-    var selectedSupplier by remember { mutableStateOf(suppliers.firstOrNull()) }
-    var selectedInvoice by remember { mutableStateOf<SupplierInvoiceEntity?>(null) }
-    var reasonName by remember { mutableStateOf(returnReasons.firstOrNull()?.name ?: "Damaged Vacuum Packaging") }
-    var amountText by remember { mutableStateOf("25.00") }
-    var notes by remember { mutableStateOf("Supplier credit allowance issued on delivery inspection") }
+    val drafts = LocalModalDrafts.current
+    val prefix = "supplier_credit_note:"
+    var selectedSupplier by rememberModalDraft("${prefix}supplier") { suppliers.firstOrNull() }
+    var selectedInvoice by rememberModalDraft<SupplierInvoiceEntity?>("${prefix}invoice") { null }
+    var reasonName by rememberModalDraft("${prefix}reason") { returnReasons.firstOrNull()?.name ?: "Damaged Vacuum Packaging" }
+    var amountText by rememberModalDraft("${prefix}amount") { "25.00" }
+    var notes by rememberModalDraft("${prefix}notes") { "Supplier credit allowance issued on delivery inspection" }
     var supMenu by remember { mutableStateOf(false) }
     var invMenu by remember { mutableStateOf(false) }
     var reasonMenu by remember { mutableStateOf(false) }
@@ -396,7 +400,10 @@ fun AddSupplierCreditNoteDialog(
             Button(
                 enabled = cents > 0L,
                 colors = ButtonDefaults.buttonColors(containerColor = FreshStockColors.GreenPrimary),
-                onClick = { onSave(selectedSupplier?.id, selectedInvoice?.id, cents, reasonName, notes) }
+                onClick = {
+                    drafts.clearPrefix(prefix)
+                    onSave(selectedSupplier?.id, selectedInvoice?.id, cents, reasonName, notes)
+                }
             ) { Text("Save Credit Note") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }

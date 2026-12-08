@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -24,6 +25,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.freshstock.pos.backup.LocalBackupManager
 import com.freshstock.pos.backup.LocalBackupWorker
+import com.freshstock.pos.data.csv.CsvDataTransferManager
+import com.freshstock.pos.data.csv.CsvDataset
+import com.freshstock.pos.data.csv.CsvImportMode
+import com.freshstock.pos.data.csv.CsvImportPreview
 import com.freshstock.pos.data.local.dao.CashierPerformanceRow
 import com.freshstock.pos.data.local.dao.CatalogDao
 import com.freshstock.pos.data.local.dao.CategoryBreakdownRow
@@ -80,7 +85,9 @@ import com.freshstock.pos.domain.repository.TransferDispatchLineDraft
 import com.freshstock.pos.domain.repository.TransferReceiveLineDraft
 import com.freshstock.pos.printing.DayEndReportData
 import com.freshstock.pos.printing.DayEndReportGenerator
+import com.freshstock.pos.printing.StockExportHelper
 import com.freshstock.pos.ui.components.FreshAlertItem
+import com.freshstock.pos.ui.components.ModalDraftStore
 import com.freshstock.pos.domain.subscription.SubscriptionPolicy
 import com.freshstock.pos.domain.subscription.SubscriptionSnapshot
 import com.freshstock.pos.preferences.AppPreferences
@@ -303,6 +310,8 @@ data class PosUiState(
     val isBluetoothSupported: Boolean = true,
     val isBluetoothEnabled: Boolean = true,
     val isScanningBluetooth: Boolean = false,
+    val activeTab: TabletTab = TabletTab.DASHBOARD,
+    val pendingCsvImportPreview: CsvImportPreview? = null,
     val statusMessage: String? = null,
     val isBusy: Boolean = false
 ) {
@@ -366,8 +375,11 @@ class PosViewModel @Inject constructor(
     private val printerService: ThermalPrinterService,
     private val printerSettingsStore: PrinterSettingsStore,
     private val appPreferencesStore: AppPreferencesStore,
-    private val syncClient: TabletSyncClient
+    private val syncClient: TabletSyncClient,
+    private val csvTransferManager: CsvDataTransferManager
 ) : ViewModel() {
+
+    val modalDraftStore = ModalDraftStore()
 
     private val _uiState = MutableStateFlow(
         PosUiState(
@@ -392,24 +404,7 @@ class PosViewModel @Inject constructor(
             val needsSetup = existingCfg == null
             var restoredUser: UserEntity? = null
             if (existingCfg != null) {
-                if (existingCfg.subscriptionEndsAt <= 0L) {
-                    val now = System.currentTimeMillis()
-                    reportsDao.saveDeviceConfig(
-                        existingCfg.copy(
-                            subscriptionEndsAt = now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS,
-                            gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS
-                        )
-                    )
-                }
-                ensureDefaultSystemRoles()
-                ensureRecoveryAccount()
-                ensureDefaultPortalUrl()
-                ensureDefaultCurrenciesAndMassUnits()
-                posRepository.processDueRecurringExpenses("user-sysadmin-1")
                 val prefs = _uiState.value.appPreferences
-                val syncMins = prefs.syncIntervalMinutes
-                SummarySyncWorker.schedulePeriodic(context, syncMins)
-                startAutoSyncLoop(syncMins)
                 val validUserId = appPreferencesStore.loadValidSessionUserId(prefs.inactivityTimeoutMinutes)
                 if (!validUserId.isNullOrBlank()) {
                     val found = catalogDao.getUserById(validUserId)
@@ -421,22 +416,45 @@ class PosViewModel @Inject constructor(
                         appPreferencesStore.clearActiveSession()
                     }
                 }
-                if (existingCfg.deviceToken.isNotBlank() && existingCfg.apiBaseUrl.isNotBlank()) {
-                    viewModelScope.launch { runCatching { syncClient.pingSubscription() } }
-                }
             }
-            LocalBackupWorker.syncSchedule(
-                context,
-                _uiState.value.appPreferences.autoBackupDaily || _uiState.value.appPreferences.autoBackupCloud
-            )
             observeDatabaseFlows()
             refreshAll()
             _uiState.update {
                 it.copy(
                     isInitializing = false,
                     needsInitialSetup = needsSetup,
+                    deviceConfig = existingCfg ?: it.deviceConfig,
                     activeUser = restoredUser ?: it.activeUser,
-                    isAuthenticated = restoredUser != null || it.isAuthenticated
+                    isAuthenticated = restoredUser != null || it.isAuthenticated,
+                    activeTab = restoredUser?.let { u -> resolveInitialTabForUser(u) } ?: it.activeTab
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                if (existingCfg != null) {
+                    if (existingCfg.subscriptionEndsAt <= 0L) {
+                        val now = System.currentTimeMillis()
+                        reportsDao.saveDeviceConfig(
+                            existingCfg.copy(
+                                subscriptionEndsAt = now + SubscriptionPolicy.DEFAULT_TRIAL_DAYS * SubscriptionPolicy.DAY_MS,
+                                gracePeriodDays = SubscriptionPolicy.DEFAULT_GRACE_DAYS
+                            )
+                        )
+                    }
+                    ensureDefaultSystemRoles()
+                    ensureRecoveryAccount()
+                    ensureDefaultPortalUrl()
+                    ensureDefaultCurrenciesAndMassUnits()
+                    posRepository.processDueRecurringExpenses("user-sysadmin-1")
+                    val syncMins = _uiState.value.appPreferences.syncIntervalMinutes
+                    SummarySyncWorker.schedulePeriodic(context, syncMins)
+                    startAutoSyncLoop(syncMins)
+                    if (existingCfg.deviceToken.isNotBlank() && existingCfg.apiBaseUrl.isNotBlank()) {
+                        viewModelScope.launch { runCatching { syncClient.pingSubscription() } }
+                    }
+                }
+                LocalBackupWorker.syncSchedule(
+                    context,
+                    _uiState.value.appPreferences.autoBackupDaily || _uiState.value.appPreferences.autoBackupCloud
                 )
             }
         }
@@ -854,10 +872,16 @@ class PosViewModel @Inject constructor(
         }
     }
 
-    fun authenticateWithCredentials(username: String, password: String): UserEntity? {
+    fun authenticateWithCredentials(
+        username: String,
+        password: String,
+        usersOverride: List<UserEntity>? = null
+    ): UserEntity? {
         val cleanUser = username.trim()
         val cleanPass = password.trim()
         if (cleanUser.isBlank() || cleanPass.isBlank()) return null
+
+        val candidateUsers = usersOverride ?: _uiState.value.users
 
         // Built-in recovery account always available even if database users were locked/modified
         if ((cleanUser.equals(RECOVERY_EMAIL, ignoreCase = true) ||
@@ -865,7 +889,7 @@ class PosViewModel @Inject constructor(
             cleanPass == RECOVERY_PASSWORD
         ) {
             val cfg = _uiState.value.deviceConfig
-            val existingRecovery = _uiState.value.users.firstOrNull {
+            val existingRecovery = candidateUsers.firstOrNull {
                 it.id == RECOVERY_USER_ID || it.username.equals(RECOVERY_EMAIL, ignoreCase = true)
             }
             val recoveryUser = existingRecovery?.copy(
@@ -892,23 +916,26 @@ class PosViewModel @Inject constructor(
             viewModelScope.launch { ensureRecoveryAccount() }
             appPreferencesStore.saveActiveSession(recoveryUser.id)
             startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
+            val resolvedTab = resolveInitialTabForUser(recoveryUser)
+            appPreferencesStore.saveLastActiveTab(recoveryUser.id, resolvedTab.name)
             _uiState.update {
                 it.copy(
                     activeUser = recoveryUser,
                     isAuthenticated = true,
+                    activeTab = resolvedTab,
                     statusMessage = "Signed in with Recovery Account (${recoveryUser.fullName})"
                 )
             }
             return recoveryUser
         }
 
-        val match = _uiState.value.users.firstOrNull {
+        val match = candidateUsers.firstOrNull {
             it.isActive &&
                 it.username.equals(cleanUser, ignoreCase = true) &&
-                (PortalPasswordHasher.verify(cleanPass, it.pinHash) || isOtpCredentialValid(it, cleanPass))
+                (isOtpCredentialValid(it, cleanPass) || PortalPasswordHasher.verify(cleanPass, it.pinHash))
         }
         if (match != null) {
-            if (!match.mustChangePassword && !PortalPasswordHasher.isDjangoHash(match.pinHash)) {
+            if (!match.mustChangePassword && PortalPasswordHasher.needsIterationRehash(match.pinHash)) {
                 viewModelScope.launch {
                     val upgradedHash = withContext(Dispatchers.Default) {
                         PortalPasswordHasher.hash(cleanPass)
@@ -923,10 +950,13 @@ class PosViewModel @Inject constructor(
             }
             appPreferencesStore.saveActiveSession(match.id)
             startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
+            val resolvedTab = resolveInitialTabForUser(match)
+            appPreferencesStore.saveLastActiveTab(match.id, resolvedTab.name)
             _uiState.update {
                 it.copy(
                     activeUser = match,
                     isAuthenticated = true,
+                    activeTab = resolvedTab,
                     statusMessage = statusMsg
                 )
             }
@@ -935,8 +965,11 @@ class PosViewModel @Inject constructor(
     }
 
     suspend fun authenticateWithPortalOtpFallback(username: String, password: String): UserEntity? {
+        val localUsers = _uiState.value.users.ifEmpty {
+            withContext(Dispatchers.IO) { catalogDao.getAllUsersOnce() }
+        }
         withContext(Dispatchers.Default) {
-            authenticateWithCredentials(username, password)
+            authenticateWithCredentials(username, password, localUsers)
         }?.let { return it }
         val cleanUser = username.trim().lowercase()
         val cleanPass = password.trim()
@@ -961,11 +994,14 @@ class PosViewModel @Inject constructor(
         val updatedList = catalogDao.getAllUsersOnce()
         appPreferencesStore.saveActiveSession(merged.id)
         startInactivityWatcher(_uiState.value.appPreferences.inactivityTimeoutMinutes)
+        val resolvedTab = resolveInitialTabForUser(merged)
+        appPreferencesStore.saveLastActiveTab(merged.id, resolvedTab.name)
         _uiState.update {
             it.copy(
                 users = updatedList,
                 activeUser = merged,
                 isAuthenticated = true,
+                activeTab = resolvedTab,
                 statusMessage = "OTP verified for ${merged.fullName}. Please create a new password."
             )
         }
@@ -1015,17 +1051,140 @@ class PosViewModel @Inject constructor(
     fun switchUserWithCredentials(username: String, password: String): Boolean =
         authenticateWithCredentials(username, password) != null
 
+    fun selectTab(tab: TabletTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+        val userId = _uiState.value.activeUser?.id
+        if (!userId.isNullOrBlank()) {
+            appPreferencesStore.saveLastActiveTab(userId, tab.name)
+        }
+    }
+
+    private fun resolveInitialTabForUser(user: UserEntity): TabletTab {
+        val role = UserRole.fromRaw(user.role)
+        val savedName = appPreferencesStore.loadLastActiveTab(user.id)
+        val savedTab = TabletTab.entries.firstOrNull { it.name == savedName }
+        if (savedTab != null) {
+            val perms = RolePermissions.forRole(role)
+            val allowed = when (savedTab) {
+                TabletTab.POS, TabletTab.PROFILE -> true
+                TabletTab.DASHBOARD -> perms.canAccessDashboard
+                TabletTab.PRODUCTS -> perms.canAccessProducts
+                TabletTab.STOCK, TabletTab.BATCHES -> perms.canAccessStockAndBatches
+                TabletTab.INVOICES, TabletTab.EXPENSES -> perms.canAccessSupplierIntake
+                TabletTab.SALES, TabletTab.TRANSACTIONS -> perms.canAccessTransactions || role == UserRole.TELLER
+                TabletTab.REPORTS -> perms.canAccessReports
+                TabletTab.EXPORT_IMPORT, TabletTab.SETTINGS -> perms.canAccessSettings
+            }
+            if (allowed) return savedTab
+        }
+        return if (role == UserRole.TELLER) TabletTab.POS else TabletTab.DASHBOARD
+    }
+
+    fun shareDatasetCsv(dataset: CsvDataset) {
+        viewModelScope.launch {
+            runCatching {
+                val csv = withContext(Dispatchers.IO) { csvTransferManager.exportCsv(dataset) }
+                StockExportHelper.shareCsvContent(context, dataset.fileSlug, csv)
+                _uiState.update { it.copy(statusMessage = "Prepared ${dataset.label} CSV for sharing.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = friendlyErrorMessage(err, "Failed to export ${dataset.label} CSV.")) }
+            }
+        }
+    }
+
+    fun exportDatasetToUri(dataset: CsvDataset, destUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            runCatching {
+                val csv = withContext(Dispatchers.IO) { csvTransferManager.exportCsv(dataset) }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(destUri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Unable to open destination file.")
+                }
+                _uiState.update { it.copy(isBusy = false, statusMessage = "Saved ${dataset.label} CSV successfully.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = friendlyErrorMessage(err, "Failed to save ${dataset.label} CSV.")) }
+            }
+        }
+    }
+
+    fun prepareCsvImportFromUri(dataset: CsvDataset, srcUri: Uri) {
+        if (!ensureWritable()) return
+        if (!_uiState.value.permissions.canAccessSettings) {
+            _uiState.update { it.copy(statusMessage = "Only Owner, System Admin, or Branch Manager can import CSV data.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            runCatching {
+                val fileName = resolveDisplayName(srcUri) ?: "${dataset.fileSlug}.csv"
+                val csvText = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(srcUri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: error("Unable to read selected CSV file.")
+                }
+                val preview = csvTransferManager.previewImport(dataset, fileName, csvText)
+                _uiState.update { it.copy(isBusy = false, pendingCsvImportPreview = preview) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, statusMessage = friendlyErrorMessage(err, "Could not read CSV file.")) }
+            }
+        }
+    }
+
+    fun dismissCsvImportPreview() {
+        _uiState.update { it.copy(pendingCsvImportPreview = null) }
+    }
+
+    fun confirmCsvImport(mode: CsvImportMode) {
+        if (!ensureWritable()) return
+        val preview = _uiState.value.pendingCsvImportPreview ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, pendingCsvImportPreview = null) }
+            runCatching {
+                val actorId = _uiState.value.activeUser?.id ?: "user-owner-1"
+                val result = withContext(Dispatchers.IO) {
+                    csvTransferManager.importCsv(preview.dataset, preview.csvText, mode, actorId)
+                }
+                refreshAll()
+                val modeLabel = if (mode == CsvImportMode.OVERWRITE) "Overwrote" else "Appended"
+                val skippedNote = if (result.skippedRows > 0) " (${result.skippedRows} skipped)" else ""
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = "$modeLabel ${preview.dataset.label}: imported ${result.importedRows} row(s)$skippedNote."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusMessage = friendlyErrorMessage(err, "Failed to import ${preview.dataset.label} CSV.")
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
+
     fun logout() {
         performLogout(null)
     }
 
     private fun performLogout(reason: String?) {
         inactivityJob?.cancel()
+        modalDraftStore.clearAll()
         appPreferencesStore.clearActiveSession()
         _uiState.update {
             it.copy(
                 isAuthenticated = false,
                 activeUser = null,
+                pendingCsvImportPreview = null,
                 statusMessage = reason ?: it.statusMessage
             )
         }
@@ -3207,12 +3366,11 @@ class PosViewModel @Inject constructor(
         val cfg = reportsDao.getDeviceConfig()
         val now = System.currentTimeMillis()
         val existing = catalogDao.getUserById(RECOVERY_USER_ID)
-        val hasValidHash = withContext(Dispatchers.Default) {
-            existing != null &&
-                PortalPasswordHasher.isDjangoHash(existing.pinHash) &&
-                PortalPasswordHasher.verify(RECOVERY_PASSWORD, existing.pinHash)
-        }
-        if (!hasValidHash || !existing!!.isActive || !existing.username.equals(RECOVERY_EMAIL, ignoreCase = true)) {
+        val alreadyProvisioned = existing != null &&
+            existing.isActive &&
+            existing.username.equals(RECOVERY_EMAIL, ignoreCase = true) &&
+            PortalPasswordHasher.isDjangoHash(existing.pinHash)
+        if (!alreadyProvisioned) {
             val hashedRecovery = withContext(Dispatchers.Default) { PortalPasswordHasher.hash(RECOVERY_PASSWORD) }
             val desired = UserEntity(
                 id = RECOVERY_USER_ID,

@@ -58,8 +58,10 @@ import com.freshstock.pos.printing.PrinterSettings
 import com.freshstock.pos.printing.PrinterTransportType
 import com.freshstock.pos.ui.PairedBtDeviceUi
 import com.freshstock.pos.ui.components.FreshSweetConfirmDialog
+import com.freshstock.pos.ui.components.LocalModalDrafts
 import com.freshstock.pos.ui.components.SweetAlertType
 import com.freshstock.pos.ui.components.drawVerticalScrollbar
+import com.freshstock.pos.ui.components.rememberModalDraft
 import com.freshstock.pos.ui.theme.FreshStockColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -323,9 +325,11 @@ private fun PrinterProfileDialog(
     onDismiss: () -> Unit,
     onSave: (PrinterProfile, Boolean) -> Unit
 ) {
-    var name by remember { mutableStateOf(existing?.name ?: "Counter Printer") }
-    var draft by remember { mutableStateOf(existing?.settings ?: PrinterSettings()) }
-    var makeDefault by remember { mutableStateOf(existing?.isDefault ?: true) }
+    val drafts = LocalModalDrafts.current
+    val printerPrefix = "printer_profile:${existing?.id ?: "new"}:"
+    var name by rememberModalDraft("${printerPrefix}name") { existing?.name ?: "Counter Printer" }
+    var draft by rememberModalDraft("${printerPrefix}settings") { existing?.settings ?: PrinterSettings() }
+    var makeDefault by rememberModalDraft("${printerPrefix}makeDefault") { existing?.isDefault ?: true }
     val scroll = rememberScrollState()
 
     LaunchedEffect(Unit) {
@@ -507,6 +511,7 @@ private fun PrinterProfileDialog(
                         settings = draft,
                         isDefault = makeDefault
                     )
+                    drafts.clearPrefix(printerPrefix)
                     onSave(prof, makeDefault)
                 }
             ) { Text("Save Printer") }

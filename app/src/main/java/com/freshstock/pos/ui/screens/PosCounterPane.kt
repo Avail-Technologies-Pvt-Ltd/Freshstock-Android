@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items as lazyListItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -43,6 +45,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -181,17 +184,34 @@ fun PosCounterPane(
     }
 
     var searchQuery by remember { mutableStateOf("") }
+    var selectedCategoryId by remember { mutableStateOf<String?>(null) }
+    val categoryRowState = rememberLazyListState()
+
+    val orderedCategories = remember(categories, selectedCategoryId) {
+        if (selectedCategoryId == null) {
+            categories
+        } else {
+            val selected = categories.filter { it.id == selectedCategoryId }
+            val others = categories.filter { it.id != selectedCategoryId }
+            selected + others
+        }
+    }
+    LaunchedEffect(selectedCategoryId) {
+        categoryRowState.animateScrollToItem(0)
+    }
 
     val categoryNamesById = remember(categories) { categories.associate { it.id to it.name } }
     val stockMap = remember(valuations) { valuations.associateBy { it.productId } }
-    val filteredProducts = remember(products, searchQuery, categoryNamesById) {
+    val filteredProducts = remember(products, searchQuery, selectedCategoryId, categoryNamesById) {
         products.filter { p ->
+            val catOk = selectedCategoryId == null || p.categoryId == selectedCategoryId
             val catName = categoryNamesById[p.categoryId] ?: ""
-            searchQuery.isBlank() ||
+            val qOk = searchQuery.isBlank() ||
                 p.name.contains(searchQuery, ignoreCase = true) ||
                 p.sku.contains(searchQuery, ignoreCase = true) ||
                 catName.contains(searchQuery, ignoreCase = true) ||
                 (p.barcode?.contains(searchQuery, ignoreCase = true) == true)
+            catOk && qOk
         }
     }
 
@@ -402,7 +422,10 @@ fun PosCounterPane(
                 )
 
                 Button(
-                    onClick = { searchQuery = "" },
+                    onClick = {
+                        searchQuery = ""
+                        selectedCategoryId = null
+                    },
                     shape = ContinuousRoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = FreshStockColors.NavyDark,
@@ -411,7 +434,77 @@ fun PosCounterPane(
                     contentPadding = PaddingValues(0.dp),
                     modifier = Modifier.size(56.dp)
                 ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                    Icon(Icons.Rounded.Close, contentDescription = "Clear search and category")
+                }
+            }
+
+            // 1b. SINGLE-LINE SIDE-SCROLLABLE CATEGORIES BAR (clicked category moves to the far left)
+            LazyRow(
+                state = categoryRowState,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (selectedCategoryId == null) {
+                    item(key = "cat-all") {
+                        FilterChip(
+                            selected = true,
+                            onClick = { selectedCategoryId = null },
+                            label = { Text("All (${products.size})", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FreshStockColors.NavyDark,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                    lazyListItems(orderedCategories, key = { it.id }) { cat ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = { Text(cat.name, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FreshStockColors.NavyDark,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                } else {
+                    val activeCat = orderedCategories.firstOrNull { it.id == selectedCategoryId }
+                    if (activeCat != null) {
+                        item(key = activeCat.id) {
+                            FilterChip(
+                                selected = true,
+                                onClick = { selectedCategoryId = null },
+                                label = { Text(activeCat.name, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = FreshStockColors.NavyDark,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                    item(key = "cat-all") {
+                        FilterChip(
+                            selected = false,
+                            onClick = { selectedCategoryId = null },
+                            label = { Text("All (${products.size})", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FreshStockColors.NavyDark,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                    lazyListItems(orderedCategories.filter { it.id != selectedCategoryId }, key = { it.id }) { cat ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = { Text(cat.name, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = FreshStockColors.NavyDark,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
                 }
             }
 
